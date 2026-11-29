@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,108 @@ func searchCommand(m *Model, query string) {
 func eraseModalText(m *Model) {
 	for range m.modalInput() {
 		press(m, tea.KeyBackspace, "")
+	}
+}
+
+func TestCopyCommitSHAUsesSelectionAtEnter(t *testing.T) {
+	m, repo := setup(t, 3)
+	selected := repo.rows[1].SHA
+	press(m, tea.KeyDown, "")
+	repo.status.Head = repo.rows[0].SHA
+	repo.rows = repo.rows[:1]
+	deliverRefresh(t, m, m.refresh(m.scope))
+	press(m, tea.KeyTab, "")
+	if m.selected != selected || !strings.Contains(plain(m), "outside loaded history") {
+		t.Fatal("test must start with a retained non-HEAD selection")
+	}
+
+	var writes []string
+	m.writeClipboard = func(text string) error {
+		writes = append(writes, text)
+		return nil
+	}
+	searchCommand(m, "hash")
+	if !strings.Contains(plain(m), "Copy commit SHA") {
+		t.Fatal("search by hash did not find Copy commit SHA")
+	}
+	cmd := press(m, tea.KeyEnter, "")
+	if cmd == nil || m.modalKind() != "" || m.focus != "details" || m.selected != selected {
+		t.Fatal("Copy commit SHA did not dismiss the palette and preserve focus and selection")
+	}
+	if len(writes) != 0 || strings.Contains(plain(m), "Commit SHA copied") {
+		t.Fatal("the clipboard command wrote or reported success before running")
+	}
+
+	press(m, tea.KeyEscape, "")
+	press(m, tea.KeyDown, "")
+	if m.selected != repo.status.Head {
+		t.Fatal("test must change selection before running the write")
+	}
+	m.Update(cmd())
+	if !slices.Equal(writes, []string{selected}) {
+		t.Fatalf("clipboard received %q, want exactly %q", writes, selected)
+	}
+	if m.noticeWarning || !strings.Contains(plain(m), "Commit SHA copied") ||
+		m.selected != repo.status.Head || m.focus != "history" {
+		t.Fatal("successful copy did not confirm the write without disturbing current navigation")
+	}
+}
+
+func TestCopyCommitSHADisabled(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		commits int
+		modeKey rune
+		reason  string
+	}{
+		{"empty history", 0, '1', "No commit selected."},
+		{"working copy", 1, '2', "Switch to History to copy a commit SHA"},
+		{"stashes", 1, '3', "Switch to History to copy a commit SHA"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, _ := setup(t, tt.commits)
+			m.writeClipboard = func(string) error {
+				t.Fatal("disabled Copy commit SHA wrote to the clipboard")
+				return nil
+			}
+			press(m, tt.modeKey, string(tt.modeKey))
+			searchCommand(m, "clipboard")
+			view := plain(m)
+			if !strings.Contains(view, "Copy commit SHA") || !strings.Contains(view, tt.reason) {
+				t.Fatalf("disabled action or reason missing:\n%s", view)
+			}
+			// Test modal dispatch without Update's notification-expiry timer.
+			cmd := m.modalKey(m.modals.current(), tea.KeyPressMsg{Code: tea.KeyEnter})
+			if cmd != nil || m.modalKind() != modalCommands || !m.noticeWarning || m.notice != tt.reason {
+				t.Fatal("disabled action did not reject Enter with the reason and no clipboard command")
+			}
+		})
+	}
+}
+
+func TestCopyCommitSHAFailureShowsDiagnostics(t *testing.T) {
+	m, _ := setup(t, 1)
+	backendErr := errors.New("clipboard unavailable")
+	written := ""
+	m.writeClipboard = func(text string) error {
+		written = text
+		return backendErr
+	}
+	searchCommand(m, "clipboard")
+	cmd := press(m, tea.KeyEnter, "")
+	if cmd == nil {
+		t.Fatal("Copy commit SHA did not dispatch a clipboard command")
+	}
+	m.Update(cmd())
+	view := plain(m)
+	if written != m.rows[0].SHA || !m.noticeWarning || strings.Contains(view, "Commit SHA copied") ||
+		!strings.Contains(view, "Copy commit SHA to clipboard: "+backendErr.Error()) {
+		t.Fatalf("clipboard failure did not show a contextual warning:\n%s", view)
+	}
+	searchCommand(m, "show errors and warnings")
+	press(m, tea.KeyEnter, "")
+	if m.modalKind() != modalErrors || !strings.Contains(plain(m), backendErr.Error()) {
+		t.Fatal("clipboard failure was not retained in diagnostics")
 	}
 }
 

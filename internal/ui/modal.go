@@ -289,6 +289,13 @@ func (m *Model) commandActions() []action {
 			safe = "Automatic stashing is off; working tree must be clean"
 		}
 	}
+	copySHA := ""
+	switch {
+	case m.mode != historyMode:
+		copySHA = "Switch to History to copy a commit SHA"
+	case m.selected == "":
+		copySHA = "No commit selected."
+	}
 	options := []action{
 		{id: "history", title: "History", category: "View", shortcut: "1", description: "Browse commits and their details."},
 		{id: "working-copy", title: "Working copy", category: "View", shortcut: "2", description: "Review staged, unstaged and untracked files."},
@@ -302,6 +309,7 @@ func (m *Model) commandActions() []action {
 		{id: "refresh", title: "Refresh local repository", category: "Repository", shortcut: "r", description: "Reload local history and working copy status without fetching."},
 		{id: "all", title: "All branches", category: "History", description: "Show commits across local branches, remote-tracking branches and tags."},
 		{id: "current", title: "Current branch", category: "History", description: "Show commits for the current branch and its upstream."},
+		{id: "copy-commit-sha", title: "Copy commit SHA", category: "History", disabled: copySHA, description: "Copy the selected commit’s full SHA to the clipboard.", keywords: "hash clipboard"},
 		{id: modalSettings, title: "Open settings", category: "Settings", child: modalSettings, description: "Browse and change Gitbuddy preferences."},
 	}
 	for i := range options {

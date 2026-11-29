@@ -61,6 +61,13 @@ files are compared with the **first parent**; root commits list added files.
 There is no branch graph or full patch viewer.
 Working-copy patches are separate from commit details.
 
+With a commit selected in History, use **Ctrl+P → Copy commit SHA → Enter** from
+either pane to copy its full SHA as plain text with no trailing newline. This
+also works when the selection is retained outside the loaded list. The command
+uses the system clipboard on the machine running Gitbuddy. If no clipboard is
+available (for example, in a headless or remote session), Gitbuddy reports the
+failure instead of copying to your terminal client's clipboard.
+
 Commits introduced by a merge's non-first parents are indented two columns below
 that merge; nested merges add another level. Shared ancestry retains its earlier
 level within each tip's history, and independent branch roots are not merge
