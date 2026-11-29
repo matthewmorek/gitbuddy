@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.1] — release candidate
+
+- With a commit selected in **History**, press **Ctrl+P** and choose **Copy commit SHA**
+  to copy its full SHA to the system clipboard. This works from either History
+  pane. If the clipboard on the machine running Gitbuddy is unavailable, Gitbuddy
+  reports the failure.
+
+This candidate replaces `0.5.0`, which failed source validation before assets
+or a draft were created. The `v0.5.0` tag remains unchanged.
+
 ## [0.4.1] — 2026-11-24
 
 - **Open settings** now shows your preferences. Use **← / →** to change values
