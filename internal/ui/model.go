@@ -4,11 +4,13 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	"github.com/atotto/clipboard"
 	"github.com/matthewmorek/gitbuddy/internal/gitrepo"
 	"github.com/matthewmorek/gitbuddy/internal/palette"
 	"github.com/matthewmorek/gitbuddy/internal/preferences"
@@ -37,6 +39,7 @@ type autoMsg int
 type readyMsg int
 type minuteMsg time.Time
 type noticeExpiredMsg int
+type clipboardWriteMsg struct{ err error }
 type mutationMsg struct {
 	fetch   bool
 	err     error
@@ -83,10 +86,11 @@ type Model struct {
 	spinner                                               spinner.Model
 	updates                                               appUpdates
 	stashes                                               stashView
+	writeClipboard                                        func(string) error
 }
 
 func New(ctx context.Context, repo gitrepo.Repo, settings *preferences.Store, themes *palette.Catalog, updates UpdateService, automaticUpdates bool) *Model {
-	m := &Model{ctx: ctx, repo: repo, settings: settings, themes: themes, width: 80, height: 24, dark: true, focus: "history", scope: gitrepo.Current, spinner: spinner.New(spinner.WithSpinner(spinner.MiniDot)), updates: newAppUpdates(updates, automaticUpdates), now: time.Now()}
+	m := &Model{ctx: ctx, repo: repo, settings: settings, themes: themes, width: 80, height: 24, dark: true, focus: "history", scope: gitrepo.Current, spinner: spinner.New(spinner.WithSpinner(spinner.MiniDot)), updates: newAppUpdates(updates, automaticUpdates), now: time.Now(), writeClipboard: clipboard.WriteAll}
 	m.notify(m.warnings(), true)
 	return m
 }
@@ -306,6 +310,13 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		if !m.closing && int(msg) == m.noticeID {
 			m.notice = ""
 			m.ensureVisible()
+		}
+		return m, nil
+	case clipboardWriteMsg:
+		if msg.err != nil {
+			m.fail(fmt.Errorf("Copy commit SHA to clipboard: %w", msg.err))
+		} else {
+			m.notify("Commit SHA copied", false)
 		}
 		return m, nil
 	case minuteMsg:
@@ -647,6 +658,9 @@ func (m *Model) execute(a action) tea.Cmd {
 	case "all", "current":
 		m.changeMode(historyMode)
 		return m.changeScope(gitrepo.Scope(a.id))
+	case "copy-commit-sha":
+		sha, write := m.selected, m.writeClipboard
+		return func() tea.Msg { return clipboardWriteMsg{err: write(sha)} }
 	case "clear":
 		m.failure = ""
 		m.notice = ""
