@@ -10,19 +10,14 @@ provenance. Both inputs are validated before a destination is created.
 
 import argparse
 import hashlib
-import importlib.util
 from pathlib import Path
 import shutil
 import sys
 
-spec = importlib.util.spec_from_file_location(
-    "check_release", Path(__file__).with_name("check-release.py")
-)
-release = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(release)
+import release_bundle as release
 
 
-def assemble(bundles, destination, version, changelog):
+def assemble(bundles, destination, version):
     """Copy only validated assets, require common bytes to agree, then revalidate.
 
     A failure after destination creation retains partial output for inspection.
@@ -30,7 +25,7 @@ def assemble(bundles, destination, version, changelog):
     if set(bundles) != set(release.TARGETS):
         raise ValueError("Exactly one bundle for each supported target is required.")
     for target, directory in bundles.items():
-        release.verify_release_bundle(directory, version, changelog, target=target)
+        release.verify_release_bundle(directory, version, target=target)
     first = Path(bundles[release.TARGETS[0]])
     for name in release.COMMON_ASSETS:
         if any(
@@ -53,7 +48,7 @@ def assemble(bundles, destination, version, changelog):
         ),
         encoding="ascii",
     )
-    return release.verify_release_bundle(destination, version, changelog)
+    return release.verify_release_bundle(destination, version)
 
 
 def main():
@@ -63,19 +58,11 @@ def main():
         parser.add_argument("--" + target, required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
-    version = (release.ROOT / "internal/buildinfo/version.txt").read_text().strip()
-    if args.tag != release.release_tag(version):
-        raise ValueError(
-            "Release tag must match internal/buildinfo/version.txt exactly."
-        )
-    changelog = (release.ROOT / "CHANGELOG.md").read_bytes().decode("utf-8")
-    result = assemble(
+    assemble(
         {target: getattr(args, target.replace("-", "_")) for target in release.TARGETS},
         args.output,
-        version,
-        changelog,
+        release.version_from_tag(args.tag),
     )
-    sys.stdout.write(result["notes"])
 
 
 if __name__ == "__main__":

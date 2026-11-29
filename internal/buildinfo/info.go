@@ -1,18 +1,14 @@
 package buildinfo
 
-import (
-	_ "embed"
-	"strings"
-)
+import _ "embed"
 
-//go:embed version.txt
-var version string
+// Release builds override this default with the version from the tag.
+var version = "dev"
 
 //go:embed notices.txt
 var Notices string
 
-// Distribution is set only by the release build. Development binaries never
-// replace themselves, even when built with the same candidate version number.
+// Distribution is overridden by the release linker to enable self-update.
 var Distribution = "source"
 
-func Version() string { return strings.TrimSpace(version) }
+func Version() string { return version }

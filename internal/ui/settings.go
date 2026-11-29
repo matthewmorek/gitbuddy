@@ -32,8 +32,8 @@ func (m *Model) settingRows() []action {
 			description: "Fetch remotes at startup and periodically in the background.", keywords: "background"},
 		{id: settingInterval, title: "Automatic fetch interval", category: "Fetch", value: fmt.Sprintf("%d min", s.FetchIntervalMinutes),
 			description: "Set the time between background fetches.", keywords: "minutes schedule"},
-		{id: settingAutoStash, title: "Automatic stash on Safe pull", category: "Pull", value: onOff(s.AutoStashOnSafePull),
-			description: "Temporarily stash local changes during Safe pull.", keywords: "dirty working tree"},
+		{id: settingAutoStash, title: "Automatic stash on Pull (safe)", category: "Pull", value: onOff(s.AutoStashOnSafePull),
+			description: "Temporarily stash local changes during Pull (safe).", keywords: "dirty working tree"},
 		{id: settingMax, title: "Maximum commits", category: "History", value: strconv.Itoa(s.MaxCommits),
 			description: "Limit how many commits Gitbuddy loads for the active history scope.", keywords: "limit log"},
 	}

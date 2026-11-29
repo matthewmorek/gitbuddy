@@ -31,6 +31,8 @@ type fakeRepository struct {
 	stashed                    []string
 	applied, deleted           []gitrepo.Stash
 	safePulls                  []bool
+	pushed                     []gitrepo.PushTarget
+	pushErr                    error
 }
 
 func (r *fakeRepository) Root() string        { return "/example/linked-checkout" }
@@ -61,6 +63,10 @@ func (r *fakeRepository) WorkingCopyDetails(ctx context.Context, path string) (g
 }
 func (r *fakeRepository) Fetch(context.Context) error                  { r.fetched++; return nil }
 func (r *fakeRepository) Pull(context.Context, gitrepo.PullMode) error { r.pulled++; return nil }
+func (r *fakeRepository) Push(_ context.Context, target gitrepo.PushTarget) error {
+	r.pushed = append(r.pushed, target)
+	return r.pushErr
+}
 func (r *fakeRepository) SafePull(_ context.Context, auto bool) (string, error) {
 	r.safePulls = append(r.safePulls, auto)
 	return "", nil

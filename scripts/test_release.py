@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import release_bundle as release
+
 
 def load(name):
     spec = importlib.util.spec_from_file_location(
@@ -23,15 +25,13 @@ def load(name):
     return module
 
 
-release = load("check-release")
 build = load("build")
 assembly = load("assemble-release")
+CHECK = Path(__file__).with_name("check-release.py")
 VERSION = "0.1.0"
 BINARY = "gitbuddy-0.1.0-darwin-arm64"
 LINUX_BINARY = "gitbuddy-0.1.0-linux-amd64"
-ASSETS = [BINARY, LINUX_BINARY, "SHA256SUMS", "THIRD_PARTY_NOTICES.txt", "install.sh"]
-NOTES = "\n- Unsigned first release.\n\n### Installation\n\nKeep this body as-is.  \n\n"
-CHANGELOG = f"# Changelog\n\n## [Unreleased]\nFuture work.\n\n## [{VERSION}] — candidate\n{NOTES}## [0.0.1]\nOld notes.\n"
+ASSETS = [BINARY, LINUX_BINARY, "THIRD_PARTY_NOTICES.txt", "install.sh", "SHA256SUMS"]
 
 
 def write_bundle(directory, target=None):
@@ -57,25 +57,17 @@ class ReleaseTests(unittest.TestCase):
     def write_sums(self, entries):
         (self.root / "SHA256SUMS").write_text("\n".join(entries) + "\n")
 
-    def verify(self, version=VERSION, changelog=CHANGELOG):
-        return release.verify_release_bundle(self.root, version, changelog)
+    def verify(self):
+        return release.verify_release_bundle(self.root, VERSION)
 
-    def test_bundle_exact_assets_and_verbatim_notes(self):
+    def test_bundle_returns_only_uploadable_assets_manifest_last(self):
         (self.root / "gitbuddy-0.0.1-darwin-arm64").write_text("stale")
         (self.root / "unrelated-directory").mkdir()
-        self.assertEqual(
-            self.verify(), {"tag": "v0.1.0", "assets": ASSETS, "notes": NOTES}
-        )
-        self.assertEqual(
-            self.verify(changelog=f"## [{VERSION}]\n{NOTES}")["notes"], NOTES
-        )
-        self.assertEqual(
-            self.verify(changelog=CHANGELOG.replace("\n", "\r\n"))["notes"],
-            NOTES.replace("\n", "\r\n"),
-        )
+        self.assertEqual(self.verify(), ASSETS)
 
     def test_invalid_versions(self):
         for version in [
+            "dev",
             "../0.1.0",
             "0.1.0;touch nope",
             "0.1.0\n",
@@ -89,7 +81,7 @@ class ReleaseTests(unittest.TestCase):
                 self.subTest(version=version),
                 self.assertRaisesRegex(ValueError, "strict stable SemVer"),
             ):
-                release.verify_release_bundle("/not-read", version, CHANGELOG)
+                release.verify_release_bundle("/not-read", version)
 
     def test_native_target_requires_only_its_exact_manifest_entries(self):
         for target in release.TARGETS:
@@ -97,37 +89,15 @@ class ReleaseTests(unittest.TestCase):
                 directory = self.root / target
                 write_bundle(directory, target)
                 result = release.verify_release_bundle(
-                    directory, VERSION, CHANGELOG, target=target
+                    directory, VERSION, target=target
                 )
-                self.assertEqual(
-                    result["assets"], release.release_assets(VERSION, target)
-                )
+                self.assertEqual(result, release.release_assets(VERSION, target))
                 with self.assertRaises(FileNotFoundError):
-                    release.verify_release_bundle(directory, VERSION, CHANGELOG)
+                    release.verify_release_bundle(directory, VERSION)
                 with self.assertRaisesRegex(ValueError, "exact release filenames"):
-                    release.verify_release_bundle(
-                        self.root, VERSION, CHANGELOG, target=target
-                    )
+                    release.verify_release_bundle(self.root, VERSION, target=target)
         with self.assertRaisesRegex(ValueError, "Unsupported release target"):
-            release.verify_release_bundle(
-                "/not-read", VERSION, CHANGELOG, target="linux-arm64"
-            )
-
-
-def changelog_test(text):
-    def test(self):
-        with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):
-            release.verify_release_bundle("/not-read", VERSION, text)
-
-    return test
-
-
-for name, text in {
-    "missing": "## [0.1.00]\nWrong release.\n",
-    "duplicate": CHANGELOG + "\n## [0.1.0] — duplicate\nOther notes.\n",
-    "empty": "## [0.1.0]\n \t\n## [0.0.1]\nOld notes.\n",
-}.items():
-    setattr(ReleaseTests, "test_changelog_" + name, changelog_test(text))
+            release.verify_release_bundle("/not-read", VERSION, target="linux-arm64")
 
 
 def regular_asset_test(asset):
@@ -220,18 +190,15 @@ class AssemblyTests(unittest.TestCase):
         self.destination = self.root / "final"
 
     def assemble(self):
-        return assembly.assemble(self.bundles, self.destination, VERSION, CHANGELOG)
+        return assembly.assemble(self.bundles, self.destination, VERSION)
 
     def test_assembles_only_validated_assets_and_recomputes_manifest(self):
-        self.assertEqual(self.assemble()["assets"], ASSETS)
+        self.assertEqual(self.assemble(), ASSETS)
         self.assertEqual(
             sorted(p.name for p in self.destination.iterdir()), sorted(ASSETS)
         )
         self.assertEqual(
-            release.verify_release_bundle(self.destination, VERSION, CHANGELOG)[
-                "notes"
-            ],
-            NOTES,
+            release.verify_release_bundle(self.destination, VERSION), ASSETS
         )
 
     def test_missing_or_corrupt_native_manifest_prevents_output(self):
@@ -281,19 +248,13 @@ class BuildTargetTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / "internal/buildinfo").mkdir(parents=True)
-        (self.root / "internal/buildinfo/version.txt").write_text(VERSION + "\n")
         (self.root / "scripts").mkdir()
         (self.root / "scripts/install.sh").write_text("installer\n")
 
     def compile(self, *args, target):
         self.assertEqual(args[0], "build")
         self.assertIn("-trimpath", args)
-        self.assertIn("-buildvcs=false", args)
         self.assertIn("-buildmode=exe", args)
-        self.assertIn(
-            "-X github.com/matthewmorek/gitbuddy/internal/buildinfo.Distribution=release",
-            args,
-        )
         Path(args[args.index("-o") + 1]).write_bytes(target.encode())
         return ""
 
@@ -304,7 +265,7 @@ class BuildTargetTests(unittest.TestCase):
                 build, "native_target", side_effect=AssertionError("host queried")
             ),
             patch.object(build, "generate_notices", return_value="union notices\n"),
-            patch.object(build, "go_output", side_effect=self.compile),
+            patch.object(build, "go_output", side_effect=self.compile) as go,
             patch.object(
                 build.subprocess, "run", side_effect=AssertionError("binary executed")
             ),
@@ -313,14 +274,26 @@ class BuildTargetTests(unittest.TestCase):
             for target in build.TARGETS:
                 directory = self.root / target
                 build.main(
-                    ["--release", "--target", target, "--output", str(directory)]
+                    [
+                        "--release",
+                        "--tag",
+                        "v" + VERSION,
+                        "--target",
+                        target,
+                        "--output",
+                        str(directory),
+                    ]
+                )
+                args = go.call_args.args
+                package = "github.com/matthewmorek/gitbuddy/internal/buildinfo"
+                self.assertEqual(
+                    args[args.index("-ldflags") + 1],
+                    f"-X {package}.Distribution=release -X {package}.version={VERSION}",
                 )
                 result = release.verify_release_bundle(
-                    directory, VERSION, CHANGELOG, target=target
+                    directory, VERSION, target=target
                 )
-                self.assertEqual(
-                    result["assets"], release.release_assets(VERSION, target)
-                )
+                self.assertEqual(result, release.release_assets(VERSION, target))
             # The second build must not replace the first bundle's manifest.
             self.assertEqual(
                 (self.root / "darwin-arm64" / BINARY).read_bytes(), b"darwin-arm64"
@@ -330,7 +303,7 @@ class BuildTargetTests(unittest.TestCase):
             )
             self.assertFalse((self.root / "dist").exists())
 
-    def test_native_default_keeps_dist_convenience(self):
+    def test_native_source_bundle_uses_dev_without_release_linker_flags(self):
         directory = self.root / "dist"
         directory.mkdir()
         (directory / "unrelated").write_text("preserved")
@@ -338,15 +311,18 @@ class BuildTargetTests(unittest.TestCase):
             patch.object(build, "ROOT", self.root),
             patch.object(build, "native_target", return_value="darwin-arm64"),
             patch.object(build, "generate_notices", return_value="union notices\n"),
-            patch.object(build, "go_output", side_effect=self.compile),
+            patch.object(build, "go_output", side_effect=self.compile) as go,
             patch.object(
                 build.subprocess, "run", side_effect=AssertionError("binary executed")
             ),
             redirect_stdout(io.StringIO()),
         ):
-            build.main(["--release"])
-        release.verify_release_bundle(
-            directory, VERSION, CHANGELOG, target="darwin-arm64"
+            build.main([])
+        self.assertNotIn("-ldflags", go.call_args.args)
+        filename = "gitbuddy-dev-darwin-arm64"
+        self.assertEqual((directory / filename).read_bytes(), b"darwin-arm64")
+        self.assertIn(
+            "  " + filename, (directory / "SHA256SUMS").read_text().splitlines()[0]
         )
         self.assertEqual((directory / "unrelated").read_text(), "preserved")
 
@@ -356,6 +332,9 @@ class BuildTargetTests(unittest.TestCase):
         link = self.root / "link"
         link.symlink_to(self.root / "missing")
         for argv, error in [
+            (["--release"], SystemExit),
+            (["--tag", "v1.2.3"], SystemExit),
+            (["--release", "--tag", "v1.2.3-rc.1"], ValueError),
             (["--target", "linux-arm64"], SystemExit),
             (["--target", "linux-amd64"], SystemExit),
             (["--output", str(existing)], ValueError),
@@ -412,7 +391,7 @@ class BuildTargetTests(unittest.TestCase):
                     "CGO_ENABLED": "0",
                     "GOPROXY": "off",
                     "GONOPROXY": "none",
-                    "GOFLAGS": "-mod=readonly",
+                    "GOFLAGS": "-mod=readonly -buildvcs=false",
                     "GOWORK": "off",
                 }.items():
                     self.assertEqual(env[key], expected)
@@ -583,40 +562,29 @@ class InventoryTests(unittest.TestCase):
 class ValidatorCliTests(unittest.TestCase):
     def test_native_cli_requires_explicit_target_and_full_is_default(self):
         with tempfile.TemporaryDirectory(prefix="gitbuddy-validator-cli-") as directory:
-            root = Path(directory)
-            version_dir = root / "internal/buildinfo"
-            version_dir.mkdir(parents=True)
-            (version_dir / "version.txt").write_text(VERSION + "\n")
-            (root / "CHANGELOG.md").write_bytes(CHANGELOG.encode())
-            bundle = root / "dist"
+            bundle = Path(directory) / "dist"
             write_bundle(bundle, "linux-amd64")
-            with patch.object(release, "ROOT", root):
-                output = io.StringIO()
-                with redirect_stdout(output):
-                    release.main(
-                        ["v" + VERSION, str(bundle), "--target", "linux-amd64"]
-                    )
-                self.assertEqual(output.getvalue(), NOTES)
-                with self.assertRaises(FileNotFoundError):
-                    release.main(["v" + VERSION, str(bundle)])
-                write_bundle(bundle)
-                output = io.StringIO()
-                with redirect_stdout(output):
-                    release.main(["v" + VERSION, str(bundle)])
-                self.assertEqual(output.getvalue(), NOTES)
+            command = [sys.executable, str(CHECK), "v" + VERSION, str(bundle)]
+            self.assertEqual(
+                subprocess.run(
+                    command + ["--target", "linux-amd64"], capture_output=True
+                ).returncode,
+                0,
+            )
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 1)
+            write_bundle(bundle)
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
-    def test_tag_mismatch_is_stderr_only_without_go_or_execution(self):
+    def test_invalid_tag_is_stderr_only_without_go_or_execution(self):
         result = subprocess.run(
-            [sys.executable, str(Path(release.__file__)), "v9.9.9", "/not-read"],
+            [sys.executable, str(CHECK), "v9.9.9-dev.1", "/not-read"],
             capture_output=True,
             text=True,
             env={**os.environ, "PATH": "/not-used"},
         )
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
-        self.assertIn(
-            "must match internal/buildinfo/version.txt exactly", result.stderr
-        )
+        self.assertIn("strict stable SemVer", result.stderr)
 
 
 if __name__ == "__main__":

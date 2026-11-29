@@ -1,10 +1,9 @@
 name: Release
 
-# A deliberate version-tag push requests a verified draft, never publication.
+# Only a maintainer-published release requests a build.
 on:
-  push:
-    tags:
-      - 'v*'
+  release:
+    types: [published]
 
 concurrency:
   group: release-${{ github.ref }}
@@ -15,7 +14,7 @@ permissions:
 
 jobs:
   validate:
-    if: github.repository == 'matthewmorek/gitbuddy' && github.event.created && !github.event.deleted && !github.event.forced
+    if: github.repository == 'matthewmorek/gitbuddy' && !github.event.release.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -23,37 +22,48 @@ jobs:
       tag_oid: ${{ steps.release.outputs.tag_oid }}
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
+      release_id: ${{ steps.release.outputs.release_id }}
     env:
-      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      RELEASE_ID: ${{ github.event.release.id }}
     steps:
-      - name: Validate stable tag input
+      - name: Validate published release input
         shell: bash
         run: |
-          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo 'Expected a stable release tag vX.Y.Z.' >&2; exit 1; }
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]] || { echo 'Expected a numeric release ID.' >&2; exit 1; }
+          test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Check repository, tag and source version agree
+      - name: Bind release to event commit and tag object
         id: release
         shell: bash
         run: |
           set -euo pipefail
           test "$(git remote get-url origin)" = https://github.com/matthewmorek/gitbuddy
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
-          git merge-base --is-ancestor HEAD refs/remotes/origin/main
-          test "$RELEASE_TAG" = "v$(python3 -c 'from pathlib import Path; print(Path("internal/buildinfo/version.txt").read_text().strip())')"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "tag_oid=$(git rev-parse "refs/tags/$RELEASE_TAG")" >> "$GITHUB_OUTPUT"
+          commit=$(git rev-parse HEAD)
+          tag_oid=$(git rev-parse "refs/tags/$RELEASE_TAG")
+          test "$commit" = "$GITHUB_SHA"
+          test "$commit" = "$(git rev-parse "$tag_oid^{commit}")"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || { echo 'Release commit must be reachable from main.' >&2; exit 1; }
+          printf 'Release %s (ID %s): commit %s, tag object %s\n' "$RELEASE_TAG" "$RELEASE_ID" "$commit" "$tag_oid"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tag_oid=$tag_oid" >> "$GITHUB_OUTPUT"
           echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
 
   build:
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      darwin_artifact: ${{ steps.darwin.outputs.artifact-id }}
+      linux_artifact: ${{ steps.linux.outputs.artifact-id }}
     env:
       RELEASE_TAG: ${{ needs.validate.outputs.tag }}
       RELEASE_VERSION: ${{ needs.validate.outputs.version }}
@@ -75,11 +85,10 @@ jobs:
           test "$(uname -s)" = "$EXPECTED_OS"
           test "$(uname -m)" = "$EXPECTED_ARCH"
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
-          test "$(git rev-parse "$GITHUB_SHA^{commit}")" = "$EXPECTED_COMMIT"
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
           test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$EXPECTED_COMMIT"
           test "$(git rev-parse "refs/tags/$RELEASE_TAG")" = "$EXPECTED_TAG_OID"
           test "$RELEASE_TAG" = "v$RELEASE_VERSION"
-          test "$RELEASE_VERSION" = "$(cat internal/buildinfo/version.txt)"
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -105,16 +114,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir artifacts
-          python3 scripts/build.py --release --target darwin-arm64 --output artifacts/darwin-arm64
-          python3 scripts/build.py --release --target linux-amd64 --output artifacts/linux-amd64
+          python3 scripts/build.py --release --tag "$RELEASE_TAG" --target darwin-arm64 --output artifacts/darwin-arm64
+          python3 scripts/build.py --release --tag "$RELEASE_TAG" --target linux-amd64 --output artifacts/linux-amd64
           python3 scripts/check-release.py "$RELEASE_TAG" artifacts/darwin-arm64 --target darwin-arm64
           python3 scripts/check-release.py "$RELEASE_TAG" artifacts/linux-amd64 --target linux-amd64
       - name: Execute Linux standalone Go binary
         shell: bash
-        run: python3 scripts/smoke-terminal.py --binary "artifacts/linux-amd64/gitbuddy-$RELEASE_VERSION-linux-amd64"
+        run: python3 scripts/smoke-terminal.py --tag "$RELEASE_TAG" --binary "artifacts/linux-amd64/gitbuddy-$RELEASE_VERSION-linux-amd64"
       - uses: actions/upload-artifact@v4
+        id: darwin
         with:
-          name: gitbuddy-${{ needs.validate.outputs.tag }}-darwin-arm64
+          name: gitbuddy-${{ needs.validate.outputs.tag }}-darwin-arm64-${{ github.run_attempt }}
           path: |
             artifacts/darwin-arm64/gitbuddy-${{ needs.validate.outputs.version }}-darwin-arm64
             artifacts/darwin-arm64/SHA256SUMS
@@ -122,8 +132,9 @@ jobs:
             artifacts/darwin-arm64/install.sh
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
+        id: linux
         with:
-          name: gitbuddy-${{ needs.validate.outputs.tag }}-linux-amd64
+          name: gitbuddy-${{ needs.validate.outputs.tag }}-linux-amd64-${{ github.run_attempt }}
           path: |
             artifacts/linux-amd64/gitbuddy-${{ needs.validate.outputs.version }}-linux-amd64
             artifacts/linux-amd64/SHA256SUMS
@@ -142,6 +153,7 @@ jobs:
       EXPECTED_TAG_OID: ${{ needs.validate.outputs.tag_oid }}
       EXPECTED_OS: Darwin
       EXPECTED_ARCH: arm64
+      DARWIN_ARTIFACT: ${{ needs.build.outputs.darwin_artifact }}
       GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@v4
@@ -156,15 +168,16 @@ jobs:
           test "$(uname -s)" = "$EXPECTED_OS"
           test "$(uname -m)" = "$EXPECTED_ARCH"
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
-          test "$(git rev-parse "$GITHUB_SHA^{commit}")" = "$EXPECTED_COMMIT"
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
           test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$EXPECTED_COMMIT"
           test "$(git rev-parse "refs/tags/$RELEASE_TAG")" = "$EXPECTED_TAG_OID"
           test "$RELEASE_TAG" = "v$RELEASE_VERSION"
-          test "$RELEASE_VERSION" = "$(cat internal/buildinfo/version.txt)"
+          [[ "$DARWIN_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
       - uses: actions/download-artifact@v4
         with:
-          name: gitbuddy-${{ needs.validate.outputs.tag }}-darwin-arm64
+          artifact-ids: ${{ needs.build.outputs.darwin_artifact }}
           path: artifacts/darwin-arm64
+          merge-multiple: true
       - name: Validate transferred Darwin bundle before native execution
         shell: bash
         run: |
@@ -172,7 +185,7 @@ jobs:
           python3 scripts/check-release.py "$RELEASE_TAG" artifacts/darwin-arm64 --target darwin-arm64
           # Artifact transfer strips mode bits; restore only the verified binary.
           chmod 755 "artifacts/darwin-arm64/gitbuddy-$RELEASE_VERSION-darwin-arm64"
-          python3 scripts/smoke-terminal.py --binary "artifacts/darwin-arm64/gitbuddy-$RELEASE_VERSION-darwin-arm64"
+          python3 scripts/smoke-terminal.py --tag "$RELEASE_TAG" --binary "artifacts/darwin-arm64/gitbuddy-$RELEASE_VERSION-darwin-arm64"
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -184,7 +197,7 @@ jobs:
       - run: go test ./internal/preferences ./internal/gitrepo ./internal/updater
       - run: python3 scripts/test_install.py -v
 
-  draft:
+  upload:
     needs: [validate, build, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -192,51 +205,53 @@ jobs:
       contents: write
     env:
       RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_ID: ${{ needs.validate.outputs.release_id }}
+      EXPECTED_COMMIT: ${{ needs.validate.outputs.commit }}
       EXPECTED_TAG_OID: ${{ needs.validate.outputs.tag_oid }}
+      DARWIN_ARTIFACT: ${{ needs.build.outputs.darwin_artifact }}
+      LINUX_ARTIFACT: ${{ needs.build.outputs.linux_artifact }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.commit }}
           persist-credentials: false
+      - name: Require validated source and exact build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
+          [[ "$DARWIN_ARTIFACT" =~ ^[1-9][0-9]*$ && "$LINUX_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+          test "$DARWIN_ARTIFACT" != "$LINUX_ARTIFACT"
       - uses: actions/download-artifact@v4
         with:
-          name: gitbuddy-${{ needs.validate.outputs.tag }}-darwin-arm64
+          artifact-ids: ${{ needs.build.outputs.darwin_artifact }}
           path: artifacts/darwin-arm64
+          merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
-          name: gitbuddy-${{ needs.validate.outputs.tag }}-linux-amd64
+          artifact-ids: ${{ needs.build.outputs.linux_artifact }}
           path: artifacts/linux-amd64
-      - name: Assemble and revalidate transferred bundles and prepare notes
+          merge-multiple: true
+      - name: Assemble and revalidate transferred bundles
         shell: bash
         run: |
           set -euo pipefail
           python3 scripts/assemble-release.py "$RELEASE_TAG" --darwin-arm64 artifacts/darwin-arm64 --linux-amd64 artifacts/linux-amd64 --output release-bundle
-          python3 scripts/check-release.py "$RELEASE_TAG" release-bundle > "$RUNNER_TEMP/gitbuddy-release-notes.md"
-      - name: Create draft without changing tags or existing releases
+          python3 scripts/check-release.py "$RELEASE_TAG" release-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gitbuddy-${{ needs.validate.outputs.tag }}-verified-bundle-${{ github.run_attempt }}
+          path: |
+            release-bundle/gitbuddy-${{ needs.validate.outputs.version }}-darwin-arm64
+            release-bundle/gitbuddy-${{ needs.validate.outputs.version }}-linux-amd64
+            release-bundle/THIRD_PARTY_NOTICES.txt
+            release-bundle/install.sh
+            release-bundle/SHA256SUMS
+          if-no-files-found: error
+      - name: Attach verified assets to the published release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          set -euo pipefail
-          verify_tag() {
-            gh api --hostname github.com --method GET "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" > "$RUNNER_TEMP/gitbuddy-tag.json"
-            python3 -c 'import json, os, sys; actual=json.load(open(sys.argv[1]))["object"]["sha"]; sys.exit(0 if actual == os.environ["EXPECTED_TAG_OID"] else "Tag changed since verification; stop and inspect the retained artifacts/draft.")' "$RUNNER_TEMP/gitbuddy-tag.json"
-          }
-          verify_tag
-          # The list includes drafts for this write-authorized token. A by-tag
-          # published-release lookup alone cannot safely establish absence.
-          gh api --hostname github.com --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/gitbuddy-releases.json"
-          python3 -c 'import json, os, sys; releases=[r for page in json.load(open(sys.argv[1])) for r in page]; sys.exit("Release already exists; inspect it manually, do not overwrite or retry uploads.") if any(r["tag_name"] == os.environ["RELEASE_TAG"] for r in releases) else None' "$RUNNER_TEMP/gitbuddy-releases.json"
-          flags=(--verify-tag --draft --latest=false)
-          # The first unsigned release needs a public download/Gatekeeper trial.
-          if [ "$RELEASE_VERSION" = 0.1.0 ]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            "${flags[@]}" \
-            --title "$RELEASE_TAG" \
-            --notes-file "$RUNNER_TEMP/gitbuddy-release-notes.md" \
-            "release-bundle/gitbuddy-$RELEASE_VERSION-darwin-arm64" \
-            "release-bundle/gitbuddy-$RELEASE_VERSION-linux-amd64" \
-            release-bundle/SHA256SUMS release-bundle/THIRD_PARTY_NOTICES.txt release-bundle/install.sh
-          verify_tag
-          echo 'Verified draft created. Inspect its assets before publishing. For 0.1.0, keep prerelease enabled for the download/Gatekeeper trial before stable promotion.' >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/upload-release-assets.py "$RELEASE_TAG" "$RELEASE_ID" "$EXPECTED_COMMIT" "$EXPECTED_TAG_OID" release-bundle

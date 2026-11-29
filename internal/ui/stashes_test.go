@@ -84,6 +84,54 @@ func TestSafePullPalettePreferenceAndMutationLifecycle(t *testing.T) {
 	}
 }
 
+func TestGitCommandsAndPushLifecycle(t *testing.T) {
+	m, repo := setup(t, 3)
+	var titles []string
+	for _, a := range m.commandActions() {
+		if a.category == "Git" {
+			titles = append(titles, a.title)
+		}
+	}
+	if !slices.Equal(titles, []string{
+		"Fetch now", "Pull (safe)", "Push", "Stash all",
+		"Pull — fast-forward only", "Pull — merge", "Pull — rebase",
+	}) {
+		t.Fatalf("Git commands out of order: %v", titles)
+	}
+	m.status.PushBlocked = "Push requires one configured upstream branch"
+	m.openDialog("commands", "push")
+	press(m, tea.KeyEnter, "")
+	if m.operation != "" || !strings.Contains(plain(m), "configured upstream branch") {
+		t.Fatal("blocked push was not explained")
+	}
+	m.status.PushBlocked = ""
+	target := gitrepo.PushTarget{Remote: "origin", Ref: "refs/heads/release/main"}
+	m.status.PushTarget, repo.status.PushTarget = target, target
+	m.status.Dirty = true
+	if !strings.Contains(plain(m), "origin/release/main") {
+		t.Fatal("the selected action did not display its destination")
+	}
+	cmd := press(m, tea.KeyEnter, "")
+	if !strings.Contains(plain(m), "Pushing to origin/release/main") || m.mutate("fetch") != nil {
+		t.Fatal("push did not identify the active destination and serialize mutations")
+	}
+	result := gitActionResult[mutationMsg](t, cmd)
+	generation := m.generation
+	_, refresh := m.Update(result)
+	if !slices.Equal(repo.pushed, []gitrepo.PushTarget{target}) ||
+		m.generation == generation || !strings.Contains(plain(m), "Push complete · origin/release/main") {
+		t.Fatal("push did not use its selected target, refresh, and report success")
+	}
+	m.Update(gitActionResult[statusMsg](t, refresh))
+	repo.pushErr = errors.New("Push to origin/release/main refused: the remote is ahead or has diverged")
+	m.openDialog("commands", "push")
+	result = gitActionResult[mutationMsg](t, press(m, tea.KeyEnter, ""))
+	m.Update(result)
+	if !strings.Contains(plain(m), "remote is ahead or has diverged") {
+		t.Fatal("push rejection was not visible")
+	}
+}
+
 func TestStashesViewAndConfirmationFreezeEntry(t *testing.T) {
 	m, repo := setup(t, 3)
 	open := func() tea.Cmd {
@@ -142,9 +190,8 @@ func TestStashesViewAndConfirmationFreezeEntry(t *testing.T) {
 	}
 	press(m, tea.KeyEnter, "")
 	press(m, 'a', "a")
-	press(m, 'd', "d")
 	if !strings.Contains(plain(m), "loose.bin") || m.modalKind() != "" {
-		t.Fatal("narrow Enter did not open a read-only preview")
+		t.Fatal("narrow Enter did not open the preview, or Apply was available there")
 	}
 	press(m, tea.KeyEscape, "")
 	press(m, 'a', "a")
@@ -182,6 +229,40 @@ func TestStashesViewAndConfirmationFreezeEntry(t *testing.T) {
 	gitActionResult[mutationMsg](t, press(m, tea.KeyEnter, ""))
 	if len(repo.deleted) != 1 || !repo.deleted[0].SameEntry(latest) {
 		t.Fatalf("wrong stash deleted: %v", repo.deleted)
+	}
+}
+
+func TestDeleteFromFocusedPreviewIgnoresCheckoutAndFreezesRecoverySelection(t *testing.T) {
+	m, repo := setup(t, 1)
+	backup := gitrepo.Stash{ID: strings.Repeat("a", 40), Subject: "recovery backup", Recovery: true}
+	other := gitrepo.Stash{ID: strings.Repeat("b", 40), Subject: "other stash"}
+	repo.stashRows = []gitrepo.Stash{backup, other}
+	m.Update(gitActionResult[stashesMsg](t, press(m, '3', "3")))
+	m.status.Operation, m.status.Head = "merge", ""
+	press(m, 'a', "a")
+	if m.modalKind() != "" || !strings.Contains(plain(m), "Finish the current Git operation externally") {
+		t.Fatal("Apply should be blocked by the checkout")
+	}
+	press(m, tea.KeyTab, "")
+	if !strings.Contains(plain(m), "d Delete") {
+		t.Fatal("preview did not advertise Delete")
+	}
+	press(m, 'd', "d")
+	if frame := plain(m); !strings.Contains(frame, "Delete stash?") ||
+		!strings.Contains(frame, "recovery backup") || !strings.Contains(frame, "▎ Cancel") {
+		t.Fatalf("preview did not offer a cancel-default confirmation for the selected backup:\n%s", frame)
+	}
+	press(m, tea.KeyEnter, "")
+	if len(repo.deleted) != 0 || m.operation != "" || m.focus != "details" {
+		t.Fatal("default Cancel mutated the repository or lost preview focus")
+	}
+	press(m, 'd', "d")
+	repo.stashRows = []gitrepo.Stash{other}
+	m.Update(gitActionResult[stashesMsg](t, m.refreshStashes()))
+	press(m, tea.KeyRight, "")
+	gitActionResult[mutationMsg](t, press(m, tea.KeyEnter, ""))
+	if len(repo.deleted) != 1 || !repo.deleted[0].SameEntry(backup) {
+		t.Fatalf("deletion retargeted the changed selection: %v", repo.deleted)
 	}
 }
 

@@ -10,7 +10,7 @@ Bun-based executable someone separately redistributes.
 
 ## Notices that travel with the executable
 
-`python3 scripts/build.py --release` collects the root MIT license, the
+`python3 scripts/build.py --release --tag "$RELEASE_TAG"` collects the root MIT license, the
 [palette attribution](../THIRD_PARTY_NOTICES.md), Go's runtime license and the
 resolved modules' license/notice files from the local toolchain/module cache.
 The deterministic inventory is embedded as `internal/buildinfo/notices.txt`,
@@ -28,4 +28,4 @@ Review new module and runtime licenses before distribution, regenerate the
 inventory, and keep it with the executable. Build/test success is not legal
 certification. No bulk upstream source archive, native-library rebuild or bespoke
 upstream modification manual is required by this Go project's release tooling.
-Do not mix old development binaries into the exact four-file Go release bundle.
+Do not mix old development binaries into the verified release bundle.

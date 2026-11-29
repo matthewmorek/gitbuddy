@@ -167,7 +167,10 @@ func TestDiscoveryAndAmbientRepositoryIsolation(t *testing.T) {
 	r := openRepo(t, sub)
 	equal(t, r.Root(), path)
 	equal(t, r.DisplayName(), "repo with spaces\n")
-	equal(t, statusOf(t, r), Status{Branch: "main", Remotes: []string{}, FetchWarnings: []string{}})
+	equal(t, statusOf(t, r), Status{
+		Branch: "main", Remotes: []string{}, FetchWarnings: []string{},
+		PushBlocked: "An attached, committed branch is required.",
+	})
 	history, err := r.History(testContext, snapshotOf(t, r, All), 0, 200)
 	mustOK(t, err)
 	equal(t, len(history), 0)

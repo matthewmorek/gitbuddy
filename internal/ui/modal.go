@@ -289,6 +289,7 @@ func (m *Model) commandActions() []action {
 			safe = "Automatic stashing is off; working tree must be clean"
 		}
 	}
+	push := m.pushAction()
 	copySHA := ""
 	switch {
 	case m.mode != historyMode:
@@ -301,11 +302,12 @@ func (m *Model) commandActions() []action {
 		{id: "working-copy", title: "Working copy", category: "View", shortcut: "2", description: "Review staged, unstaged and untracked files."},
 		{id: "stashes", title: "Stashes", category: "View", shortcut: "3", description: "Preview, apply or delete saved changes."},
 		{id: "fetch", title: "Fetch now", category: "Git", disabled: fetch, description: "Fetch remote refs without changing your working tree."},
-		{id: "safe-pull", title: "Safe pull", category: "Git", disabled: safe, description: "Fetch and prune the upstream remote, then fast-forward if possible."},
+		{id: "safe-pull", title: "Pull (safe)", category: "Git", disabled: safe, description: "Fetch and prune the upstream remote, then fast-forward if possible."},
+		push,
+		{id: modalStashNote, title: "Stash all", category: "Git", child: modalStashNote, disabled: m.stashDisabled(true), description: stashNoteDescription},
 		{id: "ff-only", title: "Pull — fast-forward only", category: "Git", disabled: legacy, description: "Pull without creating a merge commit or rebasing."},
 		{id: "merge", title: "Pull — merge", category: "Git", disabled: legacy, description: "Fetch and merge the upstream branch."},
 		{id: "rebase", title: "Pull — rebase", category: "Git", disabled: legacy, description: "Fetch and rebase local commits onto the upstream branch."},
-		{id: modalStashNote, title: "Stash all", category: "Git", child: modalStashNote, disabled: m.stashDisabled(true), description: stashNoteDescription},
 		{id: "refresh", title: "Refresh local repository", category: "Repository", shortcut: "r", description: "Reload local history and working copy status without fetching."},
 		{id: "all", title: "All branches", category: "History", description: "Show commits across local branches, remote-tracking branches and tags."},
 		{id: "current", title: "Current branch", category: "History", description: "Show commits for the current branch and its upstream."},
@@ -329,4 +331,23 @@ func (m *Model) commandActions() []action {
 	options = append(options, m.updateActions()...)
 	// Keep Quit last, including in compact palettes navigated to the end.
 	return append(options, action{id: "quit", title: "Quit", category: "App", shortcut: "q", description: "Exit Gitbuddy after any active mutation finishes."})
+}
+
+func (m *Model) pushAction() action {
+	a := action{id: "push", title: "Push", category: "Git", description: "Push the current branch’s commits to its upstream without force."}
+	switch {
+	case m.mutationBusy() != "":
+		a.disabled = m.mutationBusy()
+	case m.statusLoading:
+		a.disabled = "Wait for repository status to load"
+	case m.statusFailure != "":
+		a.disabled = "Repository status unavailable; refresh before pushing"
+	case m.status.PushBlocked != "":
+		a.disabled = m.status.PushBlocked
+	case m.status.PushTarget.Remote == "":
+		a.disabled = "No push target available; refresh the repository"
+	default:
+		a.description = "Push committed changes to " + m.status.PushTarget.Label() + " without force."
+	}
+	return a
 }
