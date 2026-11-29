@@ -238,11 +238,20 @@ func (m *Model) mutate(mode string) tea.Cmd {
 		})
 	}
 	repo := m.repo
+	if mode == "push" {
+		if m.pushAction().disabled != "" {
+			return nil
+		}
+		target := m.status.PushTarget
+		return m.runMutation("Pushing to "+target.Label(), func(ctx context.Context) mutationMsg {
+			return mutationMsg{err: repo.Push(ctx, target), success: "Push complete · " + target.Label()}
+		})
+	}
 	if mode == "safe-pull" {
 		auto := m.settings.Value.AutoStashOnSafePull
-		return m.runMutation("Safe pull", func(ctx context.Context) mutationMsg {
+		return m.runMutation("Pulling safely", func(ctx context.Context) mutationMsg {
 			_, err := repo.SafePull(ctx, auto)
-			return mutationMsg{err: err, success: "Safe pull complete"}
+			return mutationMsg{err: err, success: "Pull (safe) complete"}
 		})
 	}
 	return m.runMutation("Pulling ("+mode+")", func(ctx context.Context) mutationMsg {
@@ -649,7 +658,7 @@ func (m *Model) execute(a action) tea.Cmd {
 			m.updates.restart = true
 			return m.quit()
 		}
-	case "fetch", "safe-pull", "ff-only", "merge", "rebase":
+	case "fetch", "safe-pull", "push", "ff-only", "merge", "rebase":
 		return m.mutate(a.id)
 	case "stashes":
 		return m.changeMode(stashesMode)

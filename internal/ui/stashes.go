@@ -190,12 +190,16 @@ func (m *Model) navigateStashes(key string) tea.Cmd {
 
 func (m *Model) openStashConfirmation(key string) {
 	s := &m.stashes
-	if m.mode != stashesMode || m.focus != "history" || len(s.rows) == 0 || s.list.cancel != nil || s.list.err != nil {
+	if m.mode != stashesMode || len(s.rows) == 0 || s.list.cancel != nil || s.list.err != nil {
 		return
 	}
-	kind, disabled := modalStashApply, m.stashDisabled(false)
+	var kind, disabled string
 	if key == "d" {
 		kind, disabled = modalStashDelete, m.mutationBusy()
+	} else if key == "a" && m.focus == "history" {
+		kind, disabled = modalStashApply, m.stashDisabled(false)
+	} else {
+		return
 	}
 	if disabled != "" {
 		m.notify(disabled, true)

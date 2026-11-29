@@ -609,7 +609,7 @@ func (m *Model) baseView(c palette.Colors) string {
 	} else if m.mode == stashesMode {
 		hints = "↑↓ Browse   Tab Preview   a Apply   d Delete   1/2/3   Ctrl+P"
 		if m.focus == "details" {
-			hints = "↑↓ Scroll   Tab List   Esc Back   1/2/3 View   Ctrl+P Commands"
+			hints = "↑↓ Scroll   d Delete   Tab List   Esc Back   1/2/3 View   Ctrl+P"
 		} else if m.width < 100 {
 			hints = "↑↓ Browse   Enter Preview   a Apply   d Delete   1/2/3   Ctrl+P"
 		}

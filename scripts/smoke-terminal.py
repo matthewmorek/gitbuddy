@@ -20,6 +20,8 @@ import tempfile
 import termios
 import time
 
+from release_bundle import version_from_tag
+
 PROJECT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument(
@@ -27,14 +29,38 @@ parser.add_argument(
     type=Path,
     help="Copy this executable outside the source tree and run without Go/Bun/Node on PATH",
 )
+parser.add_argument(
+    "--tag", help="Expected stable release tag for --binary (default: expect dev)"
+)
 arguments = parser.parse_args()
+if arguments.tag is not None and not arguments.binary:
+    parser.error("--tag requires --binary")
 binary_source = arguments.binary.resolve() if arguments.binary else None
-expected_version = (PROJECT / "internal/buildinfo/version.txt").read_text().strip()
+release_build = arguments.tag is not None
+expected_version = "dev"
+if release_build:
+    try:
+        expected_version = version_from_tag(arguments.tag)
+    except ValueError as error:
+        parser.error(str(error))
 # /tmp is world-writable on Linux, so an installed binary there cannot qualify
 # for self-update. Use the ignored checkout evidence directory, without weakening
 # the updater's ancestor policy. Resolve macOS /var symlinks before creating it.
 scratch = (PROJECT / ".verification").resolve()
 scratch.mkdir(mode=0o700, exist_ok=True)
+
+
+def fixture_environment():
+    return {
+        **{
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+        },
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_ALLOW_PROTOCOL": "file",
+    }
 
 
 def git(repo, *args, data=None):
@@ -44,11 +70,7 @@ def git(repo, *args, data=None):
         input=data,
         capture_output=True,
         check=True,
-        env={
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": "/dev/null",
-            "GIT_CONFIG_SYSTEM": "/dev/null",
-        },
+        env=fixture_environment(),
     )
 
 
@@ -59,11 +81,9 @@ def exercise(root, repo, width, mode, executable, isolated):
         json.dumps({"autoFetch": False, "colorMode": mode})
     )
     env = {
-        **os.environ,
+        **fixture_environment(),
         "TERM": "xterm-256color",
         "XDG_CONFIG_HOME": str(config.parent),
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_SYSTEM": "/dev/null",
         # Offline PTY checks must never contact the live release catalogue.
         "GITBUDDY_NO_UPDATE_CHECK": "1",
     }
@@ -85,15 +105,19 @@ def exercise(root, repo, width, mode, executable, isolated):
         assert all(
             not shutil.which(tool, path=env["PATH"]) for tool in ("go", "bun", "node")
         )
-        version = subprocess.run(
-            [str(executable), "--version"],
-            cwd=repo,
-            env=env,
-            capture_output=True,
-            check=True,
-            timeout=15,
-        )
-        assert version.stdout.decode().strip() == f"gitbuddy {expected_version}"
+    version = subprocess.run(
+        [str(executable), "--version"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=15,
+    )
+    assert version.stdout.strip() == f"gitbuddy {expected_version}", (
+        f"--version: expected gitbuddy {expected_version}, got {version.stdout!r}"
+    )
+    if isolated:
         notices = subprocess.run(
             [str(executable), "--licenses"],
             cwd=repo,
@@ -148,6 +172,29 @@ def exercise(root, repo, width, mode, executable, isolated):
     def send(keys, seconds=0.15):
         os.write(fd, keys)
         drain(seconds)
+
+    def screen_since(start):
+        return re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", output[start:])
+
+    def wait_for_render(text, start):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            frame = screen_since(start).replace("▎".encode(), b" ")
+            if text in b" ".join(frame.split()):
+                return
+            drain(0.1)
+        raise AssertionError(f"Expected terminal text not rendered: {text!r}")
+
+    def open_push(target):
+        send(b"\x10")
+        start = len(output)
+        send(b"push")
+        assert f"Push committed changes to {target}".encode() in screen_since(start), (
+            "Push target not visible in the palette"
+        )
+        start = len(output)
+        send(b"\r")
+        return start
 
     try:
         drain(2)
@@ -232,8 +279,15 @@ def exercise(root, repo, width, mode, executable, isolated):
         )
         send(b"r", 0.8)
         send(b"1", 0.3)
+        palette_start = len(output)
         send(b"\x10")  # Ctrl+P
-        assert b"Commands" in output, "Command palette did not render"
+        commands = screen_since(palette_start)
+        actions = [b"Fetch now", b"Pull (safe)", b"Push", b"Stash all"]
+        assert b"Commands" in commands and all(a in commands for a in actions), (
+            "Command palette is missing Git actions"
+        )
+        positions = [commands.index(a) for a in actions]
+        assert positions == sorted(positions), "Git actions are out of order"
         send(b"settings theme")
         send(b"\r")  # Open Settings with Theme selected.
         send(b"\r")  # Browse themes.
@@ -278,9 +332,8 @@ def exercise(root, repo, width, mode, executable, isolated):
         assert re.search(rb"\? a-preview\.txt *\+2", preview), (
             "Saved untracked file did not show its archived counts"
         )
-        send(b"ad")  # A preview does not support mutations.
+        send(b"a")  # Apply still starts from the focused list.
         assert b"Apply stash?" not in output[list_start:]
-        assert b"Delete stash?" not in output[list_start:]
         assert git(repo, "status", "--porcelain").stdout == b"", "Browse changed files"
         send(b"\x1b", 0.2)
         confirm_start = len(output)
@@ -300,56 +353,77 @@ def exercise(root, repo, width, mode, executable, isolated):
         assert (repo / "file.txt").read_bytes() == b"unstaged edit\n"
         assert (repo / "a-preview.txt").exists(), "Apply lost the untracked file"
         if not isolated:
-            # This upstream is a disposable local bare repo; the isolated
-            # release-binary check retains its existing helper requirements.
+            # Network operations here are only against the disposable file remote.
             prior_stashes = git(repo, "stash", "list", "--format=%H %gs").stdout
             original_head = git(repo, "rev-parse", "HEAD").stdout
+            upstream = root / "upstream.git"
+            incoming = git(upstream, "rev-parse", "refs/heads/incoming").stdout
+            wait_for_render(
+                b"remote is ahead or has diverged", open_push("origin/incoming")
+            )
+            assert git(upstream, "rev-parse", "refs/heads/incoming").stdout == incoming
             send(b"\x10")
             send(b"safe pull")
             pull_start = len(output)
             send(b"\r")
-            pull_deadline = time.monotonic() + 8
-            while time.monotonic() < pull_deadline:
-                drain(0.1)
-                frame = re.sub(
-                    rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", output[pull_start:]
-                ).replace("▎".encode(), b" ")
-                if b"Local changes were restored" in b" ".join(frame.split()):
-                    break
-            else:
-                raise AssertionError(
-                    "Diverged Safe pull did not report restored changes"
-                )
+            wait_for_render(b"Local changes were restored", pull_start)
             assert git(repo, "rev-parse", "HEAD").stdout == original_head
             assert git(repo, "stash", "list", "--format=%H %gs").stdout == prior_stashes
             assert not git(repo, "for-each-ref", "refs/gitbuddy/safe-pull/").stdout
             assert git(repo, "show", ":file.txt").stdout == b"staged edit\n"
             assert (repo / "file.txt").read_bytes() == b"unstaged edit\n"
             assert (repo / "a-preview.txt").exists(), "Safe pull lost untracked work"
+        restored_preview = (repo / "a-preview.txt").read_bytes()
         send(b"1")
         send(b"3", 0.4)
+        preview_start = len(output)
+        send(b"\t" if width >= 100 else b"\r", 0.3)
+        assert b"d Delete" in screen_since(preview_start), "Preview hides Delete"
         delete_start = len(output)
         send(b"d")
-        delete = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", output[delete_start:])
+        delete = screen_since(delete_start)
         assert b"Delete stash?" in delete and note in delete
+        assert "▎ Cancel".encode() in delete, "Delete did not default to Cancel"
         send(b"\t")
         send(b"\x1b", 0.2)
         assert git(repo, "rev-parse", "refs/stash").stdout.strip() == saved_stash
         send(b"d")
         send(b"\t")
         no_stash_start = len(output)
-        send(b"\r", 0.8)
-        assert not git(repo, "stash", "list", "--format=%H").stdout
-        assert b"No stashes" in output[no_stash_start:], "Delete did not refresh list"
+        send(b"\r")
+        # A differential repaint can reuse "Stash " from the previous notice.
+        # Require the refreshed empty view and verify the deletion in Git.
+        if width < 100:
+            wait_for_render(b"No stash selected", no_stash_start)
+            no_stash_start = len(output)
+            send(b"\x1b", 0.2)
+        wait_for_render(b"No stashes", no_stash_start)
+        assert not git(repo, "stash", "list", "--format=%H").stdout, (
+            "Confirmed Delete left an entry in the fixture stash stack"
+        )
         assert git(repo, "show", ":file.txt").stdout == b"staged edit\n"
         assert (repo / "file.txt").read_bytes() == b"unstaged edit\n"
+        assert (repo / "a-preview.txt").read_bytes() == restored_preview, (
+            "Delete changed the restored untracked file"
+        )
+        if not isolated:
+            git(repo, "config", "branch.main.merge", "refs/heads/publish")
+            send(b"r", 0.8)
+            wait_for_render(
+                "Push complete · origin/publish".encode(), open_push("origin/publish")
+            )
+            assert (
+                git(upstream, "rev-parse", "refs/heads/publish").stdout == original_head
+            )
+            assert git(upstream, "rev-parse", "refs/heads/incoming").stdout == incoming
+            git(repo, "config", "branch.main.merge", "refs/heads/incoming")
         send(b"1")
         send(b"\x10")
         update_start = len(output)
         send(b"install update")
         update_frame = output[update_start:]
         assert b"Install update" in update_frame, "Update command is missing"
-        if isolated:
+        if release_build:
             assert b"Check for a newer stable release first" in update_frame, (
                 "Release-built fixture did not qualify for safe self-update"
             )
@@ -383,9 +457,9 @@ def exercise(root, repo, width, mode, executable, isolated):
         assert b"panic:" not in output and b"fatal error:" not in output, (
             "Runtime error in PTY"
         )
-        safe_pull = "" if isolated else "/safe-pull-restore"
+        remote_actions = "" if isolated else "/push/refusal/safe-pull-restore"
         print(
-            f"PASS {'binary (no Go/Bun/Node)' if isolated else 'source'} PTY {width}x32, {mode}, 1200 main commits plus nested merge/diverged upstream fixture: relation-gutters/loading/ready/repository-name/single-file-rows/all-row-counts/two-space-tabs/summaries/long-line/mixed-diffs/palette/theme/stash-tab/preview/confirmed-apply-and-delete{safe_pull}/update eligibility/plain Escape/paging/quit/restoration"
+            f"PASS gitbuddy {expected_version} {'binary (no Go/Bun/Node)' if isolated else 'source'} PTY {width}x32, {mode}, 1200 main commits plus nested merge/diverged upstream fixture: relation-gutters/loading/ready/repository-name/single-file-rows/all-row-counts/two-space-tabs/summaries/long-line/mixed-diffs/palette/order/theme/stash-tab/preview/confirmed-apply-and-delete{remote_actions}/update eligibility/plain Escape/paging/quit/restoration"
         )
     finally:
         evidence = PROJECT / ".verification"
@@ -452,7 +526,7 @@ with tempfile.TemporaryDirectory(prefix="gitbuddy-pty-", dir=scratch) as directo
         upstream = root / "upstream.git"
         git(root, "init", "--bare", str(upstream))
         git(repo, "remote", "add", "origin", str(upstream))
-        git(repo, "push", "origin", "refs/heads/incoming")
+        git(repo, "push", "origin", "refs/heads/incoming", "HEAD^:refs/heads/publish")
         git(repo, "branch", "--set-upstream-to=origin/incoming", "main")
     git(repo, "read-tree", "HEAD")
     git(repo, "checkout-index", "-a")

@@ -326,6 +326,13 @@ func TestDeleteRecoveryUsesDirectRefAndExpectedOID(t *testing.T) {
 	if selected.ID != id {
 		t.Fatal("same-OID recovery was not listed separately")
 	}
+	// Both entries have an occupied restore destination. Only Apply cares
+	// about that destination; either kind can still be deleted by identity.
+	f.write(local, "loose", "existing work\n")
+	for _, row := range list {
+		wantError(t, r.ApplyStash(testContext, row), "stash destinations")
+	}
+	f.git(local, "switch", "--detach")
 	f.git(local, "update-ref", recovery, head, id)
 	wantError(t, r.DeleteStash(testContext, selected), "recovery ref")
 	equal(t, f.git(local, "rev-parse", recovery), head)
@@ -339,6 +346,16 @@ func TestDeleteRecoveryUsesDirectRefAndExpectedOID(t *testing.T) {
 		t.Fatalf("confirmed recovery ref remains: %s", out)
 	}
 	equal(t, f.git(local, "rev-parse", stashRef), id)
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		for _, row := range list {
+			if !row.Recovery {
+				mustOK(t, r.DeleteStash(testContext, row))
+			}
+		}
+		equal(t, f.git(local, "for-each-ref", stashRef), "")
+	}
+	equal(t, f.git(local, "rev-parse", "HEAD"), head)
+	assertWorktreeFile(t, local, "loose", "existing work\n")
 }
 
 func TestReftableStashesStayBrowsableAndRecoveryRefCanBeDeleted(t *testing.T) {

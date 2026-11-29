@@ -19,11 +19,11 @@ import shutil
 import subprocess
 import sys
 
+from release_bundle import TARGETS, version_from_tag
+
 ROOT = Path(__file__).resolve().parent.parent
-STABLE = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 LEGAL = re.compile(r"^(licen[cs]e|copying|notice|authors|patents)([._-]|$)", re.I)
 LICENSE = re.compile(r"^(licen[cs]e|copying)([._-]|$)", re.I)
-TARGETS = ("darwin-arm64", "linux-amd64")
 
 
 def native_target():
@@ -57,7 +57,7 @@ def go_output(*args, target=None):
         # GOPROXY=off still prevents downloading missing toolchains or modules;
         # keep checksum verification enabled for the cached Go distribution.
         GOTOOLCHAIN="auto",
-        GOFLAGS="-mod=readonly",
+        GOFLAGS="-mod=readonly -buildvcs=false",
         GOWORK="off",
     )
     return subprocess.check_output(["go", *args], cwd=ROOT, env=env, text=True)
@@ -136,8 +136,9 @@ def generate_notices(target=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--release", action="store_true", help="Require a stable X.Y.Z source version"
+        "--release", action="store_true", help="Build the official distribution"
     )
+    parser.add_argument("--tag", help="Stable vX.Y.Z tag; required with --release")
     parser.add_argument(
         "--target", choices=TARGETS, help="Cross-compile this target; requires --output"
     )
@@ -147,6 +148,8 @@ def main(argv=None):
         help="Fresh bundle directory (parent must exist); default: native dist",
     )
     args = parser.parse_args(argv)
+    if args.release != (args.tag is not None):
+        parser.error("--release and --tag must be used together")
     if args.target and args.output is None:
         parser.error("--target requires a separate --output directory")
     target = args.target or native_target()
@@ -160,19 +163,15 @@ def main(argv=None):
             raise ValueError("Output parent must be an existing directory.")
     elif outdir.is_symlink() or (outdir.exists() and not outdir.is_dir()):
         raise ValueError("Native dist must be a non-symlink directory.")
-    version = (ROOT / "internal/buildinfo/version.txt").read_text().strip()
-    stable = re.fullmatch(STABLE, version)
-    # Development versions use canonical SemVer prerelease identifiers, without
-    # ambiguous numeric leading zeros; releases never accept prerelease/build IDs.
-    dev = re.fullmatch(STABLE + r"-dev\.(0|[1-9][0-9]*)", version)
-    if not stable and not dev:
-        raise ValueError(
-            "Use stable SemVer X.Y.Z or X.Y.Z-dev.N in internal/buildinfo/version.txt."
-        )
-    if args.release and not stable:
-        raise ValueError(
-            "Release builds require a stable internal/buildinfo/version.txt version."
-        )
+    version = "dev"
+    ldflags = []
+    if args.release:
+        version = version_from_tag(args.tag)
+        package = "github.com/matthewmorek/gitbuddy/internal/buildinfo"
+        ldflags = [
+            "-ldflags",
+            f"-X {package}.Distribution=release -X {package}.version={version}",
+        ]
     notices = generate_notices(target=target)
     (ROOT / "internal/buildinfo/notices.txt").write_text(notices, encoding="utf-8")
     outdir.mkdir(exist_ok=args.output is None)
@@ -181,11 +180,8 @@ def main(argv=None):
     go_output(
         "build",
         "-trimpath",
-        "-buildvcs=false",
         "-buildmode=exe",
-        "-ldflags",
-        "-X github.com/matthewmorek/gitbuddy/internal/buildinfo.Distribution="
-        + ("release" if args.release else "source"),
+        *ldflags,
         "-o",
         str(binary),
         "./cmd/gitbuddy",

@@ -31,6 +31,8 @@ type Status struct {
 	Branch, Head, Upstream, Operation string
 	Dirty                             bool
 	Remotes, FetchWarnings            []string
+	PushTarget                        PushTarget
+	PushBlocked                       string
 	// Entries coalesces by current raw path. Dirty remains conservative even
 	// for unknown porcelain records that cannot produce a selectable entry.
 	Entries []WorkingCopyEntry
@@ -109,6 +111,7 @@ type Repo interface {
 	Details(context.Context, string) (Details, error)
 	WorkingCopyDetails(context.Context, string) (WorkingCopyDetails, error)
 	Fetch(context.Context) error
+	Push(context.Context, PushTarget) error
 	Pull(context.Context, PullMode) error
 	SafePull(context.Context, bool) (backupID string, err error)
 	StashAll(context.Context, string) error
@@ -312,6 +315,24 @@ func (r *Repository) Status(ctx context.Context) (Status, error) {
 		}
 		if !standard || negative {
 			s.FetchWarnings = append(s.FetchWarnings, remote.name+": narrow or custom fetch mapping; Fetch all uses existing refspecs, not necessarily every remote branch.")
+		}
+	}
+	switch {
+	case s.Operation != "":
+		s.PushBlocked = "Finish the current Git operation externally."
+	case s.Branch == "" || s.Head == "":
+		s.PushBlocked = "An attached, committed branch is required."
+	default:
+		target, err := r.pushTarget(ctx, "refs/heads/"+s.Branch)
+		if err != nil {
+			if ctx.Err() != nil {
+				return s, ctx.Err()
+			}
+			s.PushBlocked = err.Error()
+		} else if target.head != s.Head {
+			s.PushBlocked = "HEAD changed. Refresh the repository before pushing."
+		} else {
+			s.PushTarget = target
 		}
 	}
 	if err := r.workingCopyStats(ctx, &s); err != nil {

@@ -4,17 +4,17 @@
 
 A keyboard-first Git history and working-copy browser for your terminal.
 
-Browse commits, inspect local changes and unified diffs, and fetch or pull
+Browse commits, inspect local changes and unified diffs, and fetch, pull or push
 without leaving the terminal. **Ctrl+P** puts commands and settings in one place.
 
 - History and commit details side by side, with a single-pane layout on smaller terminals.
 - Current-branch or all-branch history, periodic fetching, and explicit pull modes.
-- Safe pull with upstream-only pruning, plus stash and apply actions.
+- Pull (safe) with upstream-only pruning, single-branch Push, and stash actions.
 - Read-only staged/unstaged comparisons and bounded untracked-file previews.
 - OpenCode, Tokyo Night and Catppuccin palettes in light, dark or system mode.
 
 [Install](#install) · [Use](#use) · [Update](#update) · [Uninstall](#uninstall) ·
-[Contribute](#contribute) · [Releases](https://github.com/matthewmorek/gitbuddy/releases)
+[Contribute](#contribute) · [Releases and changelog](https://github.com/matthewmorek/gitbuddy/releases)
 
 ## Why Gitbuddy?
 
@@ -78,7 +78,8 @@ Browsing changed files or saved stashes never stages or edits files.
 | Backspace           | Edit modal text; go back when empty or on a non-text page |
 | Escape              | Close all modal pages or return to the active mode's list  |
 | r                   | Refresh local repository and the active preview         |
-| a / d               | Confirm apply / delete from the focused Stashes list    |
+| a                   | Confirm Apply from the focused Stashes list              |
+| d                   | Confirm Delete from the Stashes list or focused preview   |
 | q                   | Quit outside text input                                   |
 | Ctrl+C              | Close a dialog; otherwise request orderly quit            |
 
@@ -89,11 +90,13 @@ an exact number. Changes apply immediately. See [Preferences and themes](docs/US
 
 Automatic fetching starts after local history renders and repeats **every five
 minutes** by default. Change this in the **Fetch** group in Settings.
-Pulling always requires choosing an explicit command. **Safe pull** tries only a
-fast-forward and can temporarily stash local changes. It removes the backup after
-a verified restore and keeps it in **Stashes** if recovery is needed. Use
-**Stash all** to save changes manually. The **Stashes** tab previews saved files;
-applying keeps the entry, and deleting is a separate confirmed action.
+The palette’s Git actions start with **Fetch now**, **Pull (safe)**, **Push**,
+and **Stash all**. Pull (safe) tries only a fast-forward and can temporarily
+stash local changes. It removes the backup after a verified restore and keeps
+it in **Stashes** if recovery is needed. Push sends only the current branch’s
+commits to its configured upstream branch, without force. The **Stashes** tab
+previews saved files; applying keeps the entry, and you can confirm deletion
+from either the list or the preview without applying it.
 Local changes refresh on entering Working copy, on **r**, and after Git actions.
 There is no filesystem watcher; refresh after external edits. Mixed staged and
 unstaged changes share a file row but have separate labeled comparisons.
@@ -107,7 +110,7 @@ custom themes and update behavior.
 
 ## Update
 
-Gitbuddy checks for a newer **stable** release in the background after startup.
+Official builds check for a newer **stable** release in the background after startup.
 It never installs an update or restarts without your choice.
 
 1. Open **Ctrl+P → Check for updates** to check manually.
@@ -152,7 +155,7 @@ python3 scripts/smoke-terminal.py
 Go may download the toolchain required by `go.mod`. Python is currently used for
 build/release tooling and its tests, not the application's Go unit tests.
 [Moving that tooling to Go is tracked separately](https://github.com/matthewmorek/gitbuddy/issues/1).
-Development builds cannot replace themselves through the updater.
+Builds from source report `gitbuddy dev` with `--version` and cannot self-update.
 
 Keep changes focused, add regression coverage for behavior changes, and open a
 pull request explaining what changed, why, and which checks you ran. For

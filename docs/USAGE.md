@@ -179,7 +179,10 @@ This browser is read-only: no checkboxes, Space staging, hunk actions, editing,
 discarding, committing or conflict resolution. Explicit Git actions are
 available separately in the command palette.
 
-## Fetch and pull safety
+## Fetch, pull and push safety
+
+The **Git** section of **Ctrl+P** starts with **Fetch now**, **Pull (safe)**,
+**Push**, and **Stash all**, followed by the other pull modes.
 
 Automatic fetching defaults to **every five minutes while Gitbuddy is open**,
 with an initial fetch after local history renders. Disable it or change the
@@ -196,7 +199,7 @@ configuration remain yours; background operations must not wait for interactive
 login. Authenticate outside the TUI when necessary. Treat repositories and
 their configured hooks/helpers as trusted, just as when running Git yourself.
 
-The three existing pull commands never prune or auto-stash:
+The other three pull modes never prune or auto-stash:
 
 - **Pull — fast-forward only:** refuse divergent history.
 - **Merge:** fast-forward when possible; otherwise merge.
@@ -206,9 +209,9 @@ These commands require an attached branch, an upstream, a clean index/worktree
 **including untracked files**, and no conflicting Git operation already underway.
 Merge and rebase may create or replay commits as their policy requires.
 
-### Safe pull
+### Pull (safe)
 
-**Ctrl+P → Safe pull** fetches and prunes only the current upstream remote’s
+**Ctrl+P → Pull (safe)** fetches and prunes only the current upstream remote’s
 branch-tracking namespace, then integrates only a fast-forward. It does not
 fetch or prune tags or other remotes’ tracking refs. It requires an attached,
 committed branch with one named upstream remote using the standard wildcard
@@ -216,8 +219,8 @@ branch-tracking mapping. It refuses local (`.`), mirror, custom/shared tracking
 mappings, and unsupported checkout states rather than trying to broaden its
 scope.
 
-**Automatic stash on Safe pull** is on by default. If the working copy is dirty,
-Safe pull saves staged, unstaged and untracked changes, excluding ignored files,
+**Automatic stash on Pull (safe)** is on by default. If the working copy is dirty,
+Pull (safe) saves staged, unstaged and untracked changes, excluding ignored files,
 then reapplies that exact backup with its index split. Turn the preference off
 to require a clean working copy; a dirty checkout is then refused before fetch
 or stash. A refused fast-forward restores the local changes if Gitbuddy can
@@ -225,15 +228,15 @@ verify it is still safe to do so.
 
 Gitbuddy removes its automatic backup only after verifying both the restored
 files and what is staged, even if the fast-forward was refused. It never
-changes the shared stash stack during Safe pull. If restoration conflicts,
+changes the shared stash stack during Pull (safe). If restoration conflicts,
 cannot be verified, or is interrupted, the backup is available in **Stashes**.
 If the fast-forward finished, the branch stays updated. Some changes may already
 have applied: inspect **Working copy** and **Show errors and warnings**, then
 resolve or recover before retrying.
-Gitbuddy does not reset the branch or discard partial results. Safe pull and
+Gitbuddy does not reset the branch or discard partial results. Pull (safe) and
 Stash all leave unrelated clean files alone and refuse to clear files whose
 current bytes cannot be saved because of filters, line-ending conversion or
-other attributes. Safe pull checks the raw contents of tracked destinations
+other attributes. Pull (safe) checks the raw contents of tracked destinations
 before fast-forwarding and again before restoring the backup, including where
 Git's merge moves a saved edit to a renamed path. A directory tracked upstream
 at the old name is not in the way if no saved file needs to be written there.
@@ -247,18 +250,32 @@ Use the full object ID shown in the error or by
 `git for-each-ref refs/gitbuddy/safe-pull/`. When it is safe to apply,
 `git -c apply.whitespace=nowarn stash apply --index <id>` keeps the backup
 without rewriting staged whitespace. Gitbuddy does not let another worktree
-delete a recovery backup during an active Safe pull in the same repository.
+delete a recovery backup during an active Pull (safe) in the same repository.
 Wait for the pull to finish before using Git to remove a backup.
 Once you no longer need it,
 `git update-ref --no-deref -d refs/gitbuddy/safe-pull/<id> <id>` removes only
 that backup, and only if the ref still points to that ID.
+
+### Push
+
+**Ctrl+P → Push** shows the selected remote and branch before you run it. It
+sends only the attached branch’s commits to its configured upstream branch,
+using that remote’s push URL. Staged, unstaged, and untracked changes are not
+sent. Gitbuddy never force-pushes, mirrors, or pushes tags, submodules, or other
+branches with this action.
+
+Push requires a committed HEAD, one named upstream branch, and a remote with
+one push URL. Set the upstream outside Gitbuddy for a branch that has none.
+Finish any active Git operation before pushing. If the remote is ahead or has
+diverged, fetch and integrate its changes before retrying. For access or
+branch-protection failures, check permissions or authenticate outside Gitbuddy.
 
 ### Stash actions
 
 **Ctrl+P → Stash all** saves staged, unstaged and untracked changes, excluding
 ignored files. Enter an optional note and press **Enter** to stash. Press
 **Backspace** on an empty note to return to Commands, or **Esc** to dismiss
-the palette without stashing. Safe pull, Stash all and Apply stash refuse
+the palette without stashing. Pull (safe), Stash all and Apply stash refuse
 unmerged files, in-progress Git operations, submodules, and unsupported paths
 such as untracked nested repos.
 Git stash cannot reliably restore a staged deletion with a recreated untracked
@@ -273,21 +290,23 @@ the preview is beside the list; use **Tab** to focus and scroll it. On narrower
 terminals, **Enter** or **Tab** opens the preview and **Esc** returns to the list.
 **r** re-reads the list and preview after external changes.
 
-The preview is read-only and uses Git 2.45 or later to compare saved trees, not
-the current files. It shows tracked changes from the stash base, separately
+The preview uses Git 2.45 or later to compare saved trees, not the current
+files. It shows tracked changes from the stash base, separately
 saved untracked files, and saved index versions that differ from the saved
 worktree. The index section shows only the difference, not another copy of
 the tracked counts. File rows show statuses, renames, line counts or `binary`.
 
-From the focused stash list, **a** opens **Apply stash?** and **d** opens
-**Delete stash?**. Both show the selected note and date and default to
+From the focused stash list, **a** opens **Apply stash?**. From either the list
+or the focused preview, **d** opens **Delete stash?** for the selected shared
+stash or recovery backup. Both show the selected note and date and default to
 **Cancel**. Use **Tab** or **→**, then **Enter**, to confirm; **Backspace** or
 **Esc** cancels regardless of the highlighted option. Apply attempts to restore
 the index split and always keeps the stash. It checks destination files byte for
 byte, including for recovery backups, and refuses if destinations are obstructed
-or cannot be verified. Delete removes only the selected entry, without applying
-it. Gitbuddy does not stage files manually, commit, push, abort operations, or
-resolve conflicts.
+or cannot be verified. Delete removes only the selected entry, without
+applying it. It does not require a usable checkout or safe restore destination.
+Gitbuddy does not stage files manually, commit, abort operations, or resolve
+conflicts.
 
 If the shared stack changed, refresh and confirm again. For multiple entries
 with the same object ID within the stack, use Git to select the intended entry.
@@ -395,6 +414,10 @@ including a prerelease or intentional rollback, pass its `X.Y.Z` version:
 curl -fsSL https://matthewmorek.github.io/gitbuddy/install.sh | sh -s -- --version X.Y.Z
 ```
 
+A newly published release can appear before its downloads are ready. If the
+release page does not yet show `SHA256SUMS`, wait for it to appear before
+installing or updating to that version.
+
 Use `--install-dir /absolute/path` to choose another destination. The default is
 `~/.local/bin`; if that directory is not on `PATH`, add it for the current shell:
 
@@ -424,14 +447,15 @@ notarized; Gatekeeper may block execution. Do not disable Gatekeeper or remove
 quarantine.
 
 Self-update is available only to release-built executables named `gitbuddy` in
-a safe, user-owned installation. Root/system installations, source builds,
+a safe, user-owned installation. Source builds report `gitbuddy dev` with
+`--version`; rebuild them to pick up changes. Root/system installations,
 symlinked executables and unsafe ownership or permissions require manual
 installation. Downloads are pinned to one version; checksum and executable-version
 validation precede replacement.
 
 ## Updates and shutdown
 
-The app checks once per launch for a newer **published stable** release.
+Official builds check once per launch for a newer **published stable** release.
 The check does not take focus, replace Git's status or install automatically.
 Automatic check failures are quiet. **Ctrl+P → Check for updates** checks
 manually, including after reconnecting; manual errors appear in **Show errors
