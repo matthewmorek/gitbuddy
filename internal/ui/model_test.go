@@ -33,6 +33,14 @@ type fakeRepository struct {
 	safePulls                  []bool
 	pushed                     []gitrepo.PushTarget
 	pushErr                    error
+	stageTargets               []gitrepo.StageTarget
+	commits                    []recordedCommit
+	commitErr                  error
+}
+
+type recordedCommit struct {
+	state       gitrepo.CommitState
+	title, body string
 }
 
 func (r *fakeRepository) Root() string        { return "/example/linked-checkout" }
@@ -60,6 +68,14 @@ func (r *fakeRepository) WorkingCopyDetails(ctx context.Context, path string) (g
 		return r.fileRead(ctx, path)
 	}
 	return r.fileDetails[path], nil
+}
+func (r *fakeRepository) StageFile(_ context.Context, target gitrepo.StageTarget) error {
+	r.stageTargets = append(r.stageTargets, target)
+	return nil
+}
+func (r *fakeRepository) CommitStaged(_ context.Context, state gitrepo.CommitState, title, body string) error {
+	r.commits = append(r.commits, recordedCommit{state, title, body})
+	return r.commitErr
 }
 func (r *fakeRepository) Fetch(context.Context) error                  { r.fetched++; return nil }
 func (r *fakeRepository) Pull(context.Context, gitrepo.PullMode) error { r.pulled++; return nil }
@@ -571,45 +587,56 @@ func TestFocusHighlightsOnlyTheActivePane(t *testing.T) {
 	}
 }
 
-func TestWrappedDiagnosticsHavePaddedContinuousSeverityRule(t *testing.T) {
+func assertPaddedMessage(t *testing.T, view string, inset int, text ...string) {
+	t.Helper()
+	rows := strings.Split(ansi.Strip(view), "\n")
+	for i := 1; i+len(text) < len(rows); i++ {
+		if !strings.HasPrefix(rows[i], strings.Repeat(" ", inset)+text[0]) {
+			continue
+		}
+		for offset, want := range text {
+			if !strings.HasPrefix(rows[i+offset], strings.Repeat(" ", inset)+want) {
+				t.Fatalf("message line %d needs the same inset and no interline padding: %q", offset, rows[i+offset])
+			}
+		}
+		if strings.TrimSpace(rows[i-1]) != "" || strings.TrimSpace(rows[i+len(text)]) != "" {
+			t.Fatalf("message needs one blank row above and below:\n%s", view)
+		}
+		return
+	}
+	t.Fatalf("missing padded message %q:\n%s", text, view)
+}
+
+func TestWrappedDiagnosticsUseFooterPaddingWithoutHidingSelection(t *testing.T) {
 	m, _ := setup(t, 100)
-	m.width, m.height = 60, 18
+	m.width, m.height = 60, 16
 	m.selectCommit(m.rows[99].SHA)
 	m.ensureVisible()
-	m.fail(errors.New("Failure: " + strings.Repeat("wrapped diagnostic ", 30)))
-	if !strings.Contains(plain(m), "Commit 99") {
-		t.Fatal("diagnostic growth hid the selected commit")
-	}
-	c := m.colors()
-	assertBlock := func(lines []string, width int, bg string) {
-		t.Helper()
-		rows := messageRows(lines, width, c, bg, errorColor(c))
-		if len(lines) < 2 {
-			t.Fatal("fixture must wrap")
-		}
-		if len(rows) != len(lines)+2 {
-			t.Fatal("messages need exactly one row of vertical padding on each side")
-		}
-		for _, row := range rows {
-			if !strings.HasPrefix(row, line("▎", 1, errorColor(c), bg, false)) {
-				t.Fatal("red rule must continue through every row")
+	m.fail(errors.New("Failure: first line\nSecond diagnostic line"))
+	for _, mode := range []string{"dark", "light"} {
+		m.settings.Value.ColorMode = mode
+		for _, height := range []int{16, 12, 11} {
+			m.Update(tea.WindowSizeMsg{Width: 60, Height: height})
+			view := plain(m)
+			if len(strings.Split(view, "\n")) != height || !strings.Contains(view, "Commit 99") || !strings.Contains(view, "Ctrl+P Commands") {
+				t.Fatalf("%s/%d: diagnostic growth hid the selection or commands:\n%s", mode, height, view)
 			}
-			if ansi.StringWidth(row) != width {
-				t.Fatal("message exceeds its column budget")
+			if height >= 12 {
+				assertPaddedMessage(t, view, shellHorizontalPadding+horizontalPadding, "Failure: first line", "Second diagnostic line")
+			} else {
+				assertPaddedMessage(t, view, shellHorizontalPadding+horizontalPadding, "Failure: first line…")
 			}
+			m.settings.Warning = "Separate settings warning"
+			m.openDialog(modalErrors, "")
+			panel := m.dialogView(m.colors(), m.dialogWidth(), m.dialogHeight())
+			assertPaddedMessage(t, panel, horizontalPadding, "Failure: first line", "Second diagnostic line")
+			assertPaddedMessage(t, panel, horizontalPadding, "Separate settings warning")
+			if !strings.Contains(plain(m), "Esc Close") {
+				t.Fatal("diagnostic dialog lost its controls")
+			}
+			press(m, tea.KeyEscape, "")
+			m.settings.Warning = ""
 		}
-		if strings.TrimSpace(strings.TrimPrefix(ansi.Strip(rows[0]), "▎")) != "" ||
-			strings.TrimSpace(strings.TrimPrefix(ansi.Strip(rows[len(rows)-1]), "▎")) != "" {
-			t.Fatal("messages need one blank row inside each end of the rule")
-		}
-	}
-	assertBlock(m.footerNoticeLines(), m.contentWidth(), c.Background)
-	m.openDialog("errors", "")
-	inner := m.dialogWidth() - 2*horizontalPadding
-	assertBlock(m.errorLines(), inner, c.Panel)
-	view := plain(m)
-	if strings.Count(view, "▎") < 5 || !strings.Contains(view, "Esc Close") {
-		t.Fatal("diagnostic dialog lost its bordered message or controls")
 	}
 }
 

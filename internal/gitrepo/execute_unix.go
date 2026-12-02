@@ -23,6 +23,10 @@ func environment() []string {
 			"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
 			"GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS":
 			continue
+		case "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS":
+			// Gitbuddy supplies its own pathspecs; ambient modes can change
+			// their meaning, including widening an exact file match.
+			continue
 		}
 		env = append(env, entry)
 	}

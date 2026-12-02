@@ -17,6 +17,7 @@ const (
 	modalStashNote   = "stash-note"
 	modalStashApply  = "stash-apply"
 	modalStashDelete = "stash-delete"
+	modalCommit      = "commit"
 )
 
 type modalPage struct {
@@ -28,6 +29,7 @@ type modalPage struct {
 	validation string
 	stash      gitrepo.Stash
 	confirm    bool
+	commit     *commitDraft
 }
 
 // Modal pages suspend their own input, selection and scroll state. The
@@ -142,7 +144,9 @@ func (m *Model) modalKey(page *modalPage, msg tea.KeyPressMsg) tea.Cmd {
 		case "pgup":
 			delta = -5
 		}
-		last := max(0, len(m.errorLines())-1)
+		c, footer := dialogSurfaces(m.colors())
+		frame := m.layoutDialog(page, nil, c, footer, m.dialogWidth(), m.dialogHeight())
+		last := diagnosticLastTop(m.diagnosticRows(frame.inner, frame.body), frame.body)
 		page.top = max(0, min(last, min(page.top, last)+delta))
 		return nil
 	case modalNumber:
@@ -267,10 +271,6 @@ func subsequence(letters []rune, text string) bool {
 
 func (m *Model) commandActions() []action {
 	busy := m.mutationBusy()
-	fetch := busy
-	if fetch == "" && len(m.status.Remotes) == 0 {
-		fetch = "No remotes configured"
-	}
 	pull := busy
 	if pull == "" {
 		switch {
@@ -301,13 +301,14 @@ func (m *Model) commandActions() []action {
 		{id: "history", title: "History", category: "View", shortcut: "1", description: "Browse commits and their details."},
 		{id: "working-copy", title: "Working copy", category: "View", shortcut: "2", description: "Review staged, unstaged and untracked files."},
 		{id: "stashes", title: "Stashes", category: "View", shortcut: "3", description: "Preview, apply or delete saved changes."},
-		{id: "fetch", title: "Fetch now", category: "Git", disabled: fetch, description: "Fetch remote refs without changing your working tree."},
+		{id: "fetch", title: "Fetch now", category: "Git", shortcut: "f", disabled: m.fetchDisabled(), description: "Fetch remote refs without changing your working tree."},
 		{id: "safe-pull", title: "Pull (safe)", category: "Git", disabled: safe, description: "Fetch and prune the upstream remote, then fast-forward if possible."},
 		push,
 		{id: modalStashNote, title: "Stash all", category: "Git", child: modalStashNote, disabled: m.stashDisabled(true), description: stashNoteDescription},
 		{id: "ff-only", title: "Pull — fast-forward only", category: "Git", disabled: legacy, description: "Pull without creating a merge commit or rebasing."},
 		{id: "merge", title: "Pull — merge", category: "Git", disabled: legacy, description: "Fetch and merge the upstream branch."},
 		{id: "rebase", title: "Pull — rebase", category: "Git", disabled: legacy, description: "Fetch and rebase local commits onto the upstream branch."},
+		{id: modalCommit, title: "Commit…", category: "Git", description: "Compose a commit from staged changes only."},
 		{id: "refresh", title: "Refresh local repository", category: "Repository", shortcut: "r", description: "Reload local history and working copy status without fetching."},
 		{id: "all", title: "All branches", category: "History", description: "Show commits across local branches, remote-tracking branches and tags."},
 		{id: "current", title: "Current branch", category: "History", description: "Show commits for the current branch and its upstream."},

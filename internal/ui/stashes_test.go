@@ -94,7 +94,7 @@ func TestGitCommandsAndPushLifecycle(t *testing.T) {
 	}
 	if !slices.Equal(titles, []string{
 		"Fetch now", "Pull (safe)", "Push", "Stash all",
-		"Pull — fast-forward only", "Pull — merge", "Pull — rebase",
+		"Pull — fast-forward only", "Pull — merge", "Pull — rebase", "Commit…",
 	}) {
 		t.Fatalf("Git commands out of order: %v", titles)
 	}
@@ -197,15 +197,23 @@ func TestStashesViewAndConfirmationFreezeEntry(t *testing.T) {
 	press(m, 'a', "a")
 	frame = plain(m)
 	if !strings.Contains(frame, "Apply stash?") || !strings.Contains(frame, "prior backup") ||
-		!strings.Contains(frame, "2026-11-12") || !strings.Contains(frame, "▎ Cancel") {
+		!strings.Contains(frame, "2026-11-12") {
 		t.Fatalf("confirmation does not identify selection or default to Cancel: %s", frame)
 	}
+	panel := func() string { return m.dialogView(m.colors(), m.dialogWidth(), m.dialogHeight()) }
+	assertDialogButton(t, panel(), "Cancel", true)
+	assertDialogButton(t, panel(), "Apply", false)
 	press(m, tea.KeyEnter, "")
 	press(m, 'd', "d")
 	if !strings.Contains(plain(m), "Delete stash?") {
 		t.Fatal("delete confirmation not visible")
 	}
+	restingDelete := assertDialogButton(t, panel(), "Delete", false)
 	press(m, tea.KeyRight, "")
+	assertDialogButtonFill(t, panel(), "Delete", errorColor(m.colors()), true)
+	if assertDialogButton(t, panel(), "Delete", true) == restingDelete {
+		t.Fatal("Delete did not change surface with focus")
+	}
 	press(m, tea.KeyBackspace, "")
 	if len(repo.applied)+len(repo.deleted) != 0 || m.operation != "" || m.modalKind() != "" || m.focus != "history" {
 		t.Fatal("Backspace did not safely close the direct confirmation")
@@ -249,9 +257,10 @@ func TestDeleteFromFocusedPreviewIgnoresCheckoutAndFreezesRecoverySelection(t *t
 	}
 	press(m, 'd', "d")
 	if frame := plain(m); !strings.Contains(frame, "Delete stash?") ||
-		!strings.Contains(frame, "recovery backup") || !strings.Contains(frame, "▎ Cancel") {
+		!strings.Contains(frame, "recovery backup") {
 		t.Fatalf("preview did not offer a cancel-default confirmation for the selected backup:\n%s", frame)
 	}
+	assertDialogButton(t, m.dialogView(m.colors(), m.dialogWidth(), m.dialogHeight()), "Cancel", true)
 	press(m, tea.KeyEnter, "")
 	if len(repo.deleted) != 0 || m.operation != "" || m.focus != "details" {
 		t.Fatal("default Cancel mutated the repository or lost preview focus")

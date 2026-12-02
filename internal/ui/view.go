@@ -194,19 +194,7 @@ func (m *Model) footerStatus() bool {
 	}
 	return !m.historyVisible() || m.historyStatusWidth(max(0, width-2*horizontalPadding)) < ansi.StringWidth(m.fetchStatus(m.colors()))
 }
-func (m *Model) footerHeight() int {
-	height := 1 // Keyboard shortcuts; fetch status lives in the history header.
-	if m.footerStatus() {
-		height++
-	}
-	if lines := m.footerNoticeLines(); len(lines) > 0 {
-		height += len(lines) + 2 // One blank row inside each end of the rule.
-	}
-	return height
-}
-
-// Outer vertical padding, a header, and a separator above and below the panes.
-func (m *Model) paneHeight() int      { return max(1, m.height-5-m.footerHeight()) }
+func (m *Model) paneHeight() int      { return m.layoutShell().pane }
 func (m *Model) visibleRows() int     { return max(1, (m.paneHeight()-4)/2) }
 func (m *Model) visibleFileRows() int { return max(1, m.paneHeight()-4) }
 func (m *Model) ensureVisible() {
@@ -566,15 +554,17 @@ func (m *Model) pane(kind string, width, height int, c palette.Colors) string {
 
 func (m *Model) baseView(c palette.Colors) string {
 	w := m.contentWidth()
+	padding, inner := dialogInsets(w)
+	layout := m.layoutShell()
 	padded := func(text string, fg, bg string) string {
-		return line("", horizontalPadding, fg, bg, false) + line(text, max(0, w-2*horizontalPadding), fg, bg, false) + line("", horizontalPadding, fg, bg, false)
+		return insetModalRow(line(text, inner, fg, bg, false), padding, fg, bg)
 	}
 	header := m.header(c)
 	var panes string
 	if m.width >= 100 {
-		panes = lipgloss.JoinHorizontal(lipgloss.Top, m.pane("history", w/2, m.paneHeight(), c), m.pane("details", w-w/2, m.paneHeight(), c))
+		panes = lipgloss.JoinHorizontal(lipgloss.Top, m.pane("history", w/2, layout.pane, c), m.pane("details", w-w/2, layout.pane, c))
 	} else {
-		panes = m.pane(m.focus, w, m.paneHeight(), c)
+		panes = m.pane(m.focus, w, layout.pane, c)
 	}
 	var footer []string
 	if m.footerStatus() {
@@ -592,12 +582,15 @@ func (m *Model) baseView(c palette.Colors) string {
 		}
 		footer = append(footer, padded(status, c.Muted, c.Background))
 	}
-	if lines := m.footerNoticeLines(); len(lines) > 0 {
-		edge := c.Accent
-		if m.notice != "" && m.noticeWarning {
-			edge = errorColor(c)
-		}
-		footer = append(footer, strings.Join(messageRows(lines, w, c, c.Background, edge), "\n"))
+	if layout.progress != "" {
+		footer = append(footer, padded(layout.progress, c.Muted, c.Background))
+	}
+	noticeFG := c.Text
+	if m.notice != "" && m.noticeWarning {
+		noticeFG = errorColor(c)
+	}
+	for _, row := range renderMessage(layout.notice, inner, noticeFG, c.Background) {
+		footer = append(footer, insetModalRow(row, padding, noticeFG, c.Background))
 	}
 	hotkeyBackground := c.Panel
 	if hotkeyBackground == c.Background {
@@ -616,9 +609,41 @@ func (m *Model) baseView(c palette.Colors) string {
 	} else if m.width < 100 && m.focus == "history" {
 		hints = "↑↓ Navigate   Enter Details   1/2/3 View   Ctrl+P Commands"
 	}
+	if m.mode == workingCopyMode {
+		hints = "c Commit   f Fetch   Ctrl+P Commands"
+		if m.focus == "details" {
+			hints = "←→ Pan   Tab List   " + hints
+		} else if target, blocked := m.stageSelection(); blocked == "" && m.mutationBusy() == "" {
+			stage := "Space " + string(target.Direction) + "   "
+			if ansi.StringWidth(stage+hints) > w-2*horizontalPadding {
+				hints = "c Commit   f Fetch   Ctrl+P"
+			}
+			if ansi.StringWidth(stage+hints) > w-2*horizontalPadding {
+				hints = "Ctrl+P Commands"
+			}
+			if ansi.StringWidth(stage+hints) <= w-2*horizontalPadding {
+				hints = stage + hints
+			}
+		}
+	}
+	if m.noticeWarning && len(layout.notice) != 0 && ansi.StringWidth(hints) > inner {
+		// Keep the route to full diagnostics visible when the usual hint is clipped.
+		hints = "Ctrl+P Commands   " + strings.TrimSpace(strings.SplitN(hints, "Ctrl+P", 2)[0])
+	}
 	footer = append(footer, padded(hints, c.Muted, hotkeyBackground))
 	separator := line("", w, c.Text, c.Background, false)
-	return lipgloss.NewStyle().Background(lipgloss.Color(c.Background)).Padding(1, shellHorizontalPadding).Width(m.width).Height(m.height).MaxWidth(m.width).MaxHeight(m.height).Render(header + "\n" + separator + "\n" + panes + "\n" + separator + "\n" + strings.Join(footer, "\n"))
+	rows := []string{header}
+	if layout.topSeparator {
+		rows = append(rows, separator)
+	}
+	rows = append(rows, panes)
+	if layout.bottomSeparator {
+		rows = append(rows, separator)
+	}
+	rows = append(rows, footer...)
+	return lipgloss.NewStyle().Background(lipgloss.Color(c.Background)).
+		Padding(layout.topPadding, shellHorizontalPadding, layout.bottomPadding).
+		Width(m.width).Height(m.height).MaxWidth(m.width).MaxHeight(m.height).Render(strings.Join(rows, "\n"))
 }
 
 func (m *Model) dialogWidth() int { return max(1, min(84, m.width-2*horizontalPadding)) }
@@ -638,53 +663,73 @@ func errorColor(c palette.Colors) string {
 	return "#b91c1c"
 }
 
-func messagePadding(width int) int { return min(horizontalPadding, max(0, (width-2)/2)) }
-func messageWidth(width int) int   { return max(1, width-1-2*messagePadding(width)) }
-
-// The rule includes the vertical padding, not just the first wrapped text line.
-func messageRows(lines []string, width int, c palette.Colors, bg, edge string) []string {
-	padding := messagePadding(width)
-	row := func(text string) string {
-		return line("▎", 1, edge, bg, false) + line("", padding, c.Text, bg, false) + line(text, max(0, width-1-2*padding), c.Text, bg, false) + line("", padding, c.Text, bg, false)
-	}
-	rows := []string{row("")}
-	for _, text := range lines {
-		rows = append(rows, row(text))
-	}
-	return append(rows, row(""))
+type shellLayout struct {
+	topPadding, bottomPadding     int
+	topSeparator, bottomSeparator bool
+	pane                          int
+	progress                      string
+	notice                        []string
 }
 
-func (m *Model) footerNoticeLines() []string {
-	var parts []string
+func (s shellLayout) historyHeaderY() int {
+	y := s.topPadding + 2 // Shell header and the pane's first blank row.
+	if s.topSeparator {
+		y++
+	}
+	return y
+}
+
+func (m *Model) layoutShell() shellLayout {
+	layout := shellLayout{topPadding: 1, bottomPadding: 1, topSeparator: true, bottomSeparator: true}
+	fixed := 6 // Two outer rows, header, two separators, shortcuts.
+	if m.footerStatus() {
+		fixed++
+	}
+	notice, progress := m.notice, ""
 	if m.updateBusy() {
-		parts = append(parts, strings.TrimSpace(ansi.Strip(m.spinner.View()))+" "+m.updates.status)
+		progress = strings.TrimSpace(ansi.Strip(m.spinner.View())) + " " + m.updates.status
 	}
-	if m.notice != "" {
-		parts = append(parts, m.notice)
-		if m.noticeWarning {
-			parts = append(parts, "Ctrl+P → Show errors and warnings")
+	if notice == "" {
+		notice, progress = progress, ""
+	}
+	if notice == "" {
+		layout.pane = max(1, m.height-fixed)
+		return layout
+	}
+
+	// Protect a full two-line list row and shortcuts before spending shell
+	// whitespace on the notice. Shed decorative shell rows first on resize.
+	const minPane = 6
+	maxNoticeRows := 6
+	if progress != "" {
+		// Ongoing activity gets its own row before sizing the transient notice.
+		layout.progress = progress
+		fixed++
+		maxNoticeRows--
+	}
+	_, inner := dialogInsets(m.contentWidth())
+	lines := wrapModalText(notice, inner)
+	want := min(maxNoticeRows, len(lines)+2)
+	for drop := 0; drop < 4 && m.height-fixed-minPane < want; drop++ {
+		switch drop {
+		case 0:
+			layout.bottomSeparator = false
+		case 1:
+			layout.bottomPadding = 0
+		case 2:
+			layout.topSeparator = false
+		case 3:
+			layout.topPadding = 0
 		}
+		fixed--
 	}
-	if len(parts) == 0 {
-		return nil
+	room := min(maxNoticeRows, max(1, m.height-fixed-minPane))
+	if m.notice != "" && m.noticeWarning && len(lines) < room-2 {
+		lines = append(lines, "Ctrl+P → Show errors and warnings")
 	}
-	lines := strings.Split(ansi.Wrap(safeText(strings.Join(parts, "\n")), messageWidth(m.contentWidth()), ""), "\n")
-	// Leave room for a complete commit row on compact terminals. Full diagnostics
-	// remain scrollable in the errors dialog instead of swallowing the history.
-	limit := max(1, min(4, m.height-15))
-	if len(lines) > limit {
-		lines = lines[:limit]
-		// On the smallest viewport retain the actual operation/notification,
-		// rather than replacing its only line with a navigation hint.
-		if limit > 1 {
-			hint := "… Ctrl+P for update commands"
-			if m.noticeWarning && m.notice != "" {
-				hint = "… Ctrl+P → Show errors and warnings"
-			}
-			lines[len(lines)-1] = hint
-		}
-	}
-	return lines
+	layout.notice = boundedMessage(lines, inner, room)
+	layout.pane = max(1, m.height-fixed-len(layout.notice))
+	return layout
 }
 
 func (m *Model) View() tea.View {

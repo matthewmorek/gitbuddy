@@ -170,6 +170,7 @@ func TestDiscoveryAndAmbientRepositoryIsolation(t *testing.T) {
 	equal(t, statusOf(t, r), Status{
 		Branch: "main", Remotes: []string{}, FetchWarnings: []string{},
 		PushBlocked: "An attached, committed branch is required.",
+		headRef:     "refs/heads/main",
 	})
 	history, err := r.History(testContext, snapshotOf(t, r, All), 0, 200)
 	mustOK(t, err)

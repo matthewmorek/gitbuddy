@@ -44,6 +44,7 @@ type statusMsg struct {
 	generation int
 	status     gitrepo.Status
 	err        error
+	draft      *commitDraft // Only set for a refresh explicitly requested in this draft.
 }
 
 type fileDetailsMsg struct {
@@ -81,8 +82,37 @@ func (m *Model) retireFileRead() {
 	w.stale = w.details != nil
 }
 
+func (m *Model) readStatus(ctx context.Context, generation int, draft *commitDraft) tea.Cmd {
+	repo := m.repo
+	return func() tea.Msg {
+		status, err := repo.Status(ctx)
+		return statusMsg{generation: generation, status: status, err: err, draft: draft}
+	}
+}
+
+func (m *Model) refreshCommitStatus(d *commitDraft) tea.Cmd {
+	if d.pending || d.refreshing || m.statusLoading || m.mutationBusy() != "" {
+		return nil
+	}
+	d.refreshing, d.rejection = true, ""
+	return m.readStatus(m.ctx, m.generation, d)
+}
+
 func (m *Model) applyStatus(msg statusMsg) tea.Cmd {
-	if m.closing || msg.generation != m.generation {
+	if m.closing {
+		return nil
+	}
+	page := m.modals.current()
+	if d := msg.draft; d != nil {
+		if page == nil || page.commit != d || !d.refreshing || d.pending {
+			return nil
+		}
+		d.refreshing = false
+		if msg.generation != m.generation {
+			d.rejection = "Status refresh was superseded. Press Ctrl+R to try again."
+			return nil
+		}
+	} else if msg.generation != m.generation {
 		return nil
 	}
 	m.statusLoading = false
@@ -92,7 +122,15 @@ func (m *Model) applyStatus(msg statusMsg) tea.Cmd {
 		return nil
 	}
 	oldWarnings := strings.Join(m.status.FetchWarnings, "\n")
-	m.status = msg.status
+	m.status, m.statusFailure = msg.status, ""
+	if page != nil && page.commit != nil {
+		d := page.commit
+		// Once initialized, only the draft's own read can update what
+		// the next explicit submit will use.
+		if !d.pending && !d.refreshing && (d == msg.draft || d.awaiting) {
+			d.state, d.awaiting = msg.status.CommitState(), false
+		}
+	}
 	m.statusRefreshPending = msg.status.StatsWarning == ""
 	if m.statusRefreshPending && (m.mode != workingCopyMode || len(msg.status.Entries) == 0) {
 		m.statusRefreshed = time.Now()
@@ -102,7 +140,11 @@ func (m *Model) applyStatus(msg statusMsg) tea.Cmd {
 		m.notify(warnings, true)
 	}
 	w := &m.working
-	ready := m.localReady()
+	var ready tea.Cmd
+	// A draft refresh must not initiate the startup fetch.
+	if msg.draft == nil {
+		ready = m.localReady()
+	}
 	index := 0
 	for i, entry := range w.entries {
 		if entry.Path == w.path {
@@ -239,6 +281,38 @@ func (m *Model) fileState() string {
 		return "Retained content stale · r Refresh"
 	}
 	return ""
+}
+
+func (m *Model) stageSelection() (gitrepo.StageTarget, string) {
+	if m.statusLoading || m.statusFailure != "" {
+		return gitrepo.StageTarget{}, "Wait for current repository status or press r to refresh."
+	}
+	for _, entry := range m.working.entries {
+		if entry.Path == m.working.path {
+			return m.status.StageTarget(entry)
+		}
+	}
+	return gitrepo.StageTarget{}, "Select a changed file."
+}
+
+func (m *Model) toggleStage() tea.Cmd {
+	if busy := m.mutationBusy(); busy != "" {
+		m.notify(busy, true)
+		return nil
+	}
+	target, blocked := m.stageSelection()
+	if blocked != "" {
+		m.notify(blocked, true)
+		return nil
+	}
+	activity, success := "Staging file", "File staged"
+	if target.Direction == gitrepo.UnstageWholeFile {
+		activity, success = "Unstaging file", "File unstaged"
+	}
+	repo := m.repo
+	return m.runMutation(activity, func(ctx context.Context) mutationMsg {
+		return mutationMsg{err: repo.StageFile(ctx, target), success: success}
+	})
 }
 
 func (m *Model) sizeFileViewport() {

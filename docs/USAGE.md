@@ -95,8 +95,8 @@ retained across local refreshes, including when a selected commit leaves the
 loaded history. Navigate again to select a visible commit. After a fetch finishes,
 its refreshed history selects the first commit and scrolls to the top; navigation
 or a newer refresh requested while that read is pending takes precedence.
-**Tab** moves focus and its pane highlight. Errors and warnings wrap beside a
-continuous red rule; long footer diagnostics remain available in the scrollable
+**Tab** moves focus and its pane highlight. Errors and warnings wrap inside a
+padded message area. To read a saved diagnostic in full, open the scrollable
 **Ctrl+P → Show errors and warnings** dialog. Notifications disappear after five
 seconds; a new notification gets its own lifetime. Expiry does not clear saved
 diagnostics or hide an ongoing operation. Update actions remain in the palette
@@ -175,14 +175,35 @@ comparisons require external inspection, without a misleading partial patch.
 Untracked previews read only contained regular files or symlink metadata, never
 external symlink targets or special-file contents.
 
-This browser is read-only: no checkboxes, Space staging, hunk actions, editing,
-discarding, committing or conflict resolution. Explicit Git actions are
-available separately in the command palette.
+### Stage files and commit
+
+With the file list focused, press **Space** to stage the whole selected file,
+including an untracked file or a deletion. On a staged-only row, Space unstages
+the whole file without touching the working tree. On a mixed row such as `MM`,
+Space stages the remaining changes, replacing the staged version with the
+working-tree version. The next Space unstages the whole file; it does not
+restore the partial stage. A staged deletion with an untracked replacement at
+the same path stages the replacement.
+
+Press **c** from either Working copy pane or choose **Ctrl+P → Commit…**.
+Enter a title of up to 160 characters and an optional multiline description.
+Use **Tab / Shift+Tab** to move between the fields and buttons, and **Enter**
+or **Space** to activate a focused button. Press **Ctrl+R** to reread the staged
+summary after changing the index outside Gitbuddy. This keeps your draft and
+focus in place; you still need to activate **Commit** to submit. **Esc** closes
+the draft before submission. A commit includes only the index, not unstaged
+content, and runs Git's configured hooks and signing. If the checkout or staged
+changes differ at submission, review the refreshed summary and submit again;
+your draft stays open.
+
+Selection and diff browsing are read-only. Gitbuddy does not stage hunks,
+discard edits or resolve conflicts.
 
 ## Fetch, pull and push safety
 
 The **Git** section of **Ctrl+P** starts with **Fetch now**, **Pull (safe)**,
-**Push**, and **Stash all**, followed by the other pull modes.
+**Push**, and **Stash all**, followed by the other pull modes and **Commit…**.
+Press **f** from any main view for **Fetch now**.
 
 Automatic fetching defaults to **every five minutes while Gitbuddy is open**,
 with an initial fetch after local history renders. Disable it or change the
