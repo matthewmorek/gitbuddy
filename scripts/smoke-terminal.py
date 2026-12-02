@@ -433,6 +433,46 @@ def exercise(root, repo, width, mode, executable, isolated):
                 in update_frame
             ), "Source build did not block self-replacement"
         send(b"\x1b", 0.2)
+        if width < 100:  # Last run; keep the shared fixture intact for earlier cases.
+            send(b"2", 0.5)
+            send(b"k" * 10)  # a-preview.txt sorts first.
+            stage_start = len(output)
+            send(b" ")
+            wait_for_render(b"File staged", stage_start)
+            wait_for_render(b"Space Unstage file", stage_start)
+            unstage_start = len(output)
+            send(b" ")
+            # Differential output may emit just the changed part of a notice.
+            wait_for_render(b"Space Stage file", unstage_start)
+            assert (
+                git(repo, "diff", "--cached", "--name-only", "-z").stdout
+                == b"file.txt\0"
+            )
+            stage_start = len(output)
+            send(b" ")
+            wait_for_render(b"Space Unstage file", stage_start)
+            expected_tree = git(repo, "write-tree").stdout
+            compose_start = len(output)
+            send(b"c")
+            # Terminal diffs may update only the count cell after the
+            # post-stage status read; assert staged paths directly as well.
+            wait_for_render(b"Description (optional)", compose_start)
+            assert git(repo, "diff", "--cached", "--name-only", "-z").stdout == (
+                b"a-preview.txt\0file.txt\0"
+            )
+            send(b"PTY index commit\r")
+            send(b"First paragraph.\r\r# Keep this line.")
+            send(b"\t\t")
+            commit_start = len(output)
+            send(b" ")
+            wait_for_render(b"Commit created", commit_start)
+            assert git(repo, "rev-parse", "HEAD^{tree}").stdout == expected_tree
+            assert git(repo, "show", "HEAD:file.txt").stdout == b"staged edit\n"
+            assert (repo / "file.txt").read_bytes() == b"unstaged edit\n"
+            assert git(repo, "log", "-1", "--format=%B").stdout == (
+                b"PTY index commit\n\nFirst paragraph.\n\n# Keep this line.\n\n"
+            )
+            send(b"1")
         send(b"\x10")
         send(b"\x1b", 0.2)  # Plain Escape, including its terminal ambiguity timeout.
         send(b"\x1b[B")
@@ -458,8 +498,9 @@ def exercise(root, repo, width, mode, executable, isolated):
             "Runtime error in PTY"
         )
         remote_actions = "" if isolated else "/push/refusal/safe-pull-restore"
+        working_copy_actions = "/stage/unstage/index-only commit" if width < 100 else ""
         print(
-            f"PASS gitbuddy {expected_version} {'binary (no Go/Bun/Node)' if isolated else 'source'} PTY {width}x32, {mode}, 1200 main commits plus nested merge/diverged upstream fixture: relation-gutters/loading/ready/repository-name/single-file-rows/all-row-counts/two-space-tabs/summaries/long-line/mixed-diffs/palette/order/theme/stash-tab/preview/confirmed-apply-and-delete{remote_actions}/update eligibility/plain Escape/paging/quit/restoration"
+            f"PASS gitbuddy {expected_version} {'binary (no Go/Bun/Node)' if isolated else 'source'} PTY {width}x32, {mode}, 1200 main commits plus nested merge/diverged upstream fixture: relation-gutters/loading/ready/repository-name/single-file-rows/all-row-counts/two-space-tabs/summaries/long-line/mixed-diffs/palette/order/theme/stash-tab/preview/confirmed-apply-and-delete{remote_actions}{working_copy_actions}/update eligibility/plain Escape/paging/quit/restoration"
         )
     finally:
         evidence = PROJECT / ".verification"

@@ -38,6 +38,8 @@ type Status struct {
 	Entries []WorkingCopyEntry
 	// StatsWarning retains a usable listing when ancillary batched counts fail.
 	StatsWarning string
+	headRef      string // Full symbolic HEAD target, empty if detached.
+	unknownEntry bool
 }
 
 // CommitRelation compares ancestry only with the attached branch's upstream.
@@ -110,6 +112,8 @@ type Repo interface {
 	History(context.Context, Snapshot, int, int) ([]Commit, error)
 	Details(context.Context, string) (Details, error)
 	WorkingCopyDetails(context.Context, string) (WorkingCopyDetails, error)
+	StageFile(context.Context, StageTarget) error
+	CommitStaged(context.Context, CommitState, string, string) error
 	Fetch(context.Context) error
 	Push(context.Context, PushTarget) error
 	Pull(context.Context, PullMode) error
@@ -240,6 +244,7 @@ func parseStatus(out string) (Status, error) {
 				return s, err
 			}
 			if !known {
+				s.unknownEntry = true
 				continue // Unknown records must still block pull.
 			}
 			if at, exists := byPath[entry.Path]; exists {
@@ -290,11 +295,7 @@ func (r *Repository) operation(ctx context.Context) (string, error) {
 }
 
 func (r *Repository) Status(ctx context.Context) (Status, error) {
-	s, err := r.workingCopyStatus(ctx)
-	if err != nil {
-		return s, err
-	}
-	s.Operation, err = r.operation(ctx)
+	s, err := r.writeStatus(ctx)
 	if err != nil {
 		return s, err
 	}

@@ -33,6 +33,14 @@ type fakeRepository struct {
 	safePulls                  []bool
 	pushed                     []gitrepo.PushTarget
 	pushErr                    error
+	stageTargets               []gitrepo.StageTarget
+	commits                    []recordedCommit
+	commitErr                  error
+}
+
+type recordedCommit struct {
+	state       gitrepo.CommitState
+	title, body string
 }
 
 func (r *fakeRepository) Root() string        { return "/example/linked-checkout" }
@@ -60,6 +68,14 @@ func (r *fakeRepository) WorkingCopyDetails(ctx context.Context, path string) (g
 		return r.fileRead(ctx, path)
 	}
 	return r.fileDetails[path], nil
+}
+func (r *fakeRepository) StageFile(_ context.Context, target gitrepo.StageTarget) error {
+	r.stageTargets = append(r.stageTargets, target)
+	return nil
+}
+func (r *fakeRepository) CommitStaged(_ context.Context, state gitrepo.CommitState, title, body string) error {
+	r.commits = append(r.commits, recordedCommit{state, title, body})
+	return r.commitErr
 }
 func (r *fakeRepository) Fetch(context.Context) error                  { r.fetched++; return nil }
 func (r *fakeRepository) Pull(context.Context, gitrepo.PullMode) error { r.pulled++; return nil }

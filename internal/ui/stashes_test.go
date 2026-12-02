@@ -94,7 +94,7 @@ func TestGitCommandsAndPushLifecycle(t *testing.T) {
 	}
 	if !slices.Equal(titles, []string{
 		"Fetch now", "Pull (safe)", "Push", "Stash all",
-		"Pull — fast-forward only", "Pull — merge", "Pull — rebase",
+		"Pull — fast-forward only", "Pull — merge", "Pull — rebase", "Commit…",
 	}) {
 		t.Fatalf("Git commands out of order: %v", titles)
 	}

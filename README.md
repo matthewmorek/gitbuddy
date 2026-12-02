@@ -103,7 +103,11 @@ unstaged changes share a file row but have separate labeled comparisons.
 Each file occupies one row with staged/unstaged status positions and right-aligned
 line counts or a binary indicator. The list header shows refresh activity once,
 then **Ready · just now** with a relative age.
-Space has no staging action; commit details still show statistics, not patches.
+Press **Space** in the file list to stage a file or unstage a staged-only file.
+On a mixed row, Space stages the remaining changes; the next Space unstages
+the whole file, not just the changes you added last. Press **c** to compose a
+commit from the index. Unstaged content is excluded. Press **f** to fetch from
+any main view. History commit details still show statistics, not patches.
 
 See the [user guide](docs/USAGE.md) for history limits, pull safety, preferences,
 custom themes and update behavior.

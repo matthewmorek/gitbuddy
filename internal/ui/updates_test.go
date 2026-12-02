@@ -222,6 +222,7 @@ func TestDisabledUpdateRowsAreMutedWithoutLosingSelection(t *testing.T) {
 	for _, mode := range []string{"dark", "light"} {
 		m.settings.Value.ColorMode = mode
 		c := m.colors()
+		body, _ := dialogSurfaces(c)
 		for _, query := range []string{"update", "Install update", "Restart"} {
 			m.openDialog("commands", query)
 			rendered := m.dialogView(c, 84, 28)
@@ -241,7 +242,7 @@ func TestDisabledUpdateRowsAreMutedWithoutLosingSelection(t *testing.T) {
 				found = true
 				bg := c.Selection
 				if query == "update" {
-					bg = c.Panel // Check for updates is selected instead.
+					bg = body.Panel // Check for updates is selected instead.
 				}
 				for _, cell := range row[start : start+len(title)] {
 					if cell.Style.Fg == nil || color.RGBAModel.Convert(cell.Style.Fg) != color.RGBAModel.Convert(lipgloss.Color(c.Muted)) ||

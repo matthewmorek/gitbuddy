@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+	"math"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
@@ -32,8 +34,19 @@ func wrapModalText(text string, width int) []string {
 
 func (m *Model) dialogView(c palette.Colors, width, height int) string {
 	page := m.modals.current()
-	inner := max(1, width-2*horizontalPadding)
-	room := max(1, height-2) // Outside the panel's vertical padding.
+	padding := min(horizontalPadding, max(0, (width-1)/2))
+	inner := max(1, width-2*padding)
+	c, footer := dialogSurfaces(c)
+	options := m.options()
+	hints, buttons := m.dialogControls(page, options, inner)
+	footerRows := renderDialogFooter(c, footer, width, padding, hints, buttons)
+	// Buttons come last; spare vertical padding and then hints give way first.
+	topPadding := 0
+	if height >= 12 {
+		topPadding = 1
+	}
+	footerRows = footerRows[max(0, len(footerRows)-max(0, height-2)):]
+	room := max(1, height-topPadding-len(footerRows))
 	rows := []string{line(modalTitle(page), inner, c.Text, c.Panel, true)}
 	add := func(text string) { rows = append(rows, line(text, inner, c.Text, c.Panel, false)) }
 	addWrapped := func(text string) {
@@ -41,47 +54,29 @@ func (m *Model) dialogView(c palette.Colors, width, height int) string {
 			add(row)
 		}
 	}
-	spacious := room >= 9
+	spacious := room >= 9 && page.commit == nil
 	if spacious {
 		add("")
 	}
 	if page.input != nil {
-		input := *page.input
-		input.SetWidth(max(1, inner-1))
-		styles := textinput.DefaultStyles(m.dark)
-		styles.Focused.Text = lipgloss.NewStyle().Foreground(lipgloss.Color(c.Text)).Background(lipgloss.Color(c.Panel))
-		styles.Focused.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color(c.Muted)).Background(lipgloss.Color(c.Panel))
-		styles.Cursor.Color = lipgloss.Color(c.Accent)
-		input.SetStyles(styles)
-		add(input.View())
+		add(renderModalInput(*page.input, c, inner))
 	}
 	switch page.kind {
+	case modalCommit:
+		rows = append(rows, m.commitBody(page.commit, c, inner, room-len(rows), commitDescriptionHeight(height))...)
 	case modalStashApply, modalStashDelete:
 		add(stashSubject(page.stash))
 		add(stashMetadata(page.stash))
-		confirm, effect := "Apply", "Restore the saved changes and keep the stash."
+		effect := "Restore the saved changes and keep the stash."
 		if page.kind == modalStashDelete {
-			confirm, effect = "Delete", "Remove the selected stash without applying it."
+			effect = "Remove the selected stash without applying it."
 		}
 		addWrapped(effect)
-		button := func(label string, selected bool) string {
-			fg, bg, marker := c.Muted, c.Panel, " "
-			if selected {
-				fg, bg, marker = c.Text, c.Selection, "▎"
-			}
-			return line(marker, 1, c.Accent, bg, false) + line(" "+label+" ", len(label)+2, fg, bg, selected)
-		}
-		add(button("Cancel", !page.confirm) + "  " + button(confirm, page.confirm))
-		addWrapped("←→ Choose · Enter Select · Backspace/Esc Cancel")
 	case modalErrors:
 		lines := m.errorLines()
-		hints := modalHints("↑↓ Scroll", modalBack, inner)
 		start := min(page.top, len(lines)-1)
-		end := min(len(lines), start+max(1, room-len(rows)-len(hints)-2))
+		end := min(len(lines), start+max(1, room-len(rows)-2))
 		rows = append(rows, messageRows(lines[start:end], inner, c, c.Panel, errorColor(c))...)
-		for _, hint := range hints {
-			add(hint)
-		}
 	case modalNumber, modalStashNote:
 		if spacious {
 			add("")
@@ -93,23 +88,13 @@ func (m *Model) dialogView(c palette.Colors, width, height int) string {
 				bounds = "Use a whole number from 1 to 1,440 minutes."
 			}
 			addWrapped(bounds)
-			for _, hint := range modalHints("Enter Save", modalTextBack, inner) {
-				add(hint)
-			}
 		} else {
 			disabled := m.stashDisabled(true)
 			rows = append(rows, modalNotices(fitModalText(disabled, inner-2, 3), c, inner)...)
 			addWrapped(stashNoteDescription)
-			keys := ""
-			if disabled == "" {
-				keys = "Enter Stash"
-			}
-			for _, hint := range modalHints(keys, modalTextBack, inner) {
-				add(hint)
-			}
 		}
 	default:
-		list := m.modalList(page, m.options(), inner, room)
+		list := m.modalList(page, options, inner, room)
 		if spacious {
 			add("")
 		}
@@ -131,15 +116,155 @@ func (m *Model) dialogView(c palette.Colors, width, height int) string {
 		for _, text := range list.help {
 			add(text)
 		}
-		for _, hint := range list.hints {
-			rows = append(rows, line(hint, inner, c.Muted, c.Panel, false))
+	}
+	if page.commit != nil {
+		for len(rows) < room {
+			add("")
 		}
 	}
-	return lipgloss.NewStyle().Background(lipgloss.Color(c.Panel)).Padding(1, horizontalPadding).Width(width).MaxWidth(width).MaxHeight(height).Render(strings.Join(rows, "\n"))
+	out := make([]string, 0, height)
+	if topPadding != 0 {
+		out = append(out, line("", width, c.Text, c.Panel, false))
+	}
+	for _, row := range rows[:min(room, len(rows))] {
+		out = append(out, insetModalRow(row, padding, c.Text, c.Panel))
+	}
+	return strings.Join(append(out, footerRows...), "\n")
+}
+
+func renderModalInput(input textinput.Model, c palette.Colors, width int) string {
+	input.SetWidth(max(1, width-1))
+	styles := textinput.DefaultStyles(darkSurface(palette.Colors{Background: c.Panel}))
+	styles.Focused.Text = lipgloss.NewStyle().Foreground(lipgloss.Color(c.Text)).Background(lipgloss.Color(c.Panel))
+	styles.Focused.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color(c.Muted)).Background(lipgloss.Color(c.Panel))
+	styles.Cursor.Color = lipgloss.Color(c.Text)
+	styles.Cursor.Blink = false
+	input.SetStyles(styles)
+	return input.View()
+}
+
+func dialogSurfaces(c palette.Colors) (palette.Colors, string) {
+	var r, g, b int
+	_, _ = fmt.Sscanf(c.Panel, "#%02x%02x%02x", &r, &g, &b)
+	if darkSurface(palette.Colors{Background: c.Panel}) {
+		return c, fmt.Sprintf("#%02x%02x%02x", min(255, r+12), min(255, g+12), min(255, b+12))
+	}
+	footer := c.Panel
+	c.Panel = fmt.Sprintf("#%02x%02x%02x", max(0, r-9), max(0, g-9), max(0, b-9))
+	return c, footer
+}
+
+func insetModalRow(row string, padding int, fg, bg string) string {
+	edge := line("", padding, fg, bg, false)
+	return edge + row + edge
+}
+
+// Derived surfaces and custom theme colors need not meet text contrast.
+// Keep the theme foreground when it does; otherwise choose a readable neutral.
+func dialogForeground(fg, bg string) string {
+	luminance := func(hex string) float64 {
+		var r, g, b int
+		_, _ = fmt.Sscanf(hex, "#%02x%02x%02x", &r, &g, &b)
+		linear := func(v int) float64 {
+			s := float64(v) / 255
+			if s <= 0.04045 {
+				return s / 12.92
+			}
+			return math.Pow((s+0.055)/1.055, 2.4)
+		}
+		return 0.2126*linear(r) + 0.7152*linear(g) + 0.0722*linear(b)
+	}
+	background, foreground := luminance(bg)+0.05, luminance(fg)+0.05
+	if max(background, foreground)/min(background, foreground) >= 4.5 {
+		return fg
+	}
+	if background/0.05 >= 1.05/background {
+		return "#000000"
+	}
+	return "#ffffff"
+}
+
+type dialogButton struct {
+	label    string
+	focused  bool
+	disabled bool
+}
+
+func renderDialogFooter(c palette.Colors, bg string, width, padding int, hints []string, buttons []dialogButton) []string {
+	inner := max(1, width-2*padding)
+	textFG, mutedFG := dialogForeground(c.Text, bg), dialogForeground(c.Muted, bg)
+	var controls []string
+	for _, button := range buttons {
+		marker, fg := " ", textFG
+		if button.focused {
+			marker = "▎"
+		}
+		if button.disabled {
+			fg = mutedFG
+		}
+		controls = append(controls, line(marker+" "+button.label+" ", len(button.label)+3, fg, bg, button.focused))
+	}
+	var rows []string
+	add := func(text string) {
+		rows = append(rows, insetModalRow(line(text, inner, textFG, bg, false), padding, textFG, bg))
+	}
+	buttonsRow := strings.Join(controls, "  ")
+	if len(hints) == 1 && buttonsRow != "" && ansi.StringWidth(hints[0])+2+ansi.StringWidth(buttonsRow) <= inner {
+		add(line(hints[0], inner-ansi.StringWidth(buttonsRow), textFG, bg, false) + buttonsRow)
+		return rows
+	}
+	for _, hint := range hints {
+		add(hint)
+	}
+	if buttonsRow != "" {
+		if ansi.StringWidth(buttonsRow) <= inner {
+			add(strings.Repeat(" ", inner-ansi.StringWidth(buttonsRow)) + buttonsRow)
+		} else {
+			for _, button := range controls {
+				add(button)
+			}
+		}
+	}
+	return rows
+}
+
+func (m *Model) dialogControls(page *modalPage, options []action, width int) ([]string, []dialogButton) {
+	switch page.kind {
+	case modalCommit:
+		d := page.commit
+		if d.pending {
+			return wrapModalText("Committing…", width), nil
+		}
+		return wrapModalText("Tab / Shift+Tab Focus · Ctrl+R Refresh", width), []dialogButton{
+			{"Cancel", d.focus == commitCancel, false},
+			{"Commit", d.focus == commitSubmit, m.commitDisabled(d) != ""},
+		}
+	case modalStashApply, modalStashDelete:
+		label := "Apply"
+		if page.kind == modalStashDelete {
+			label = "Delete"
+		}
+		return modalHints("←→ Choose · Enter Select", "Backspace/Esc Cancel", width),
+			[]dialogButton{{"Cancel", !page.confirm, false}, {label, page.confirm, false}}
+	case modalErrors:
+		return modalHints("↑↓ Scroll", modalBack, width), nil
+	case modalNumber:
+		return modalHints("Enter Save", modalTextBack, width), nil
+	case modalStashNote:
+		keys := ""
+		if m.stashDisabled(true) == "" {
+			keys = "Enter Stash"
+		}
+		return modalHints(keys, modalTextBack, width), nil
+	default:
+		return modalListHints(page, options, width), nil
+	}
 }
 
 func modalTitle(page *modalPage) string {
 	switch page.kind {
+	case modalCommit:
+		return "Commit"
 	case modalSettings:
 		return "Settings"
 	case modalThemes:
@@ -189,42 +314,26 @@ type modalListRow struct {
 type modalListLayout struct {
 	rows                   []modalListRow
 	top, visible, selected int
-	hints, help, notices   []string
+	help, notices          []string
 }
 
 func (m *Model) keepModalSelectionVisible(page *modalPage, options []action) {
-	page.top = m.modalList(page, options, max(1, m.dialogWidth()-2*horizontalPadding), max(1, m.dialogHeight()-2)).top
+	width := max(1, m.dialogWidth()-2*horizontalPadding)
+	hints := modalListHints(page, options, width)
+	padding := 0
+	if m.dialogHeight() >= 12 {
+		padding = 1
+	}
+	page.top = m.modalList(page, options, width, max(1, m.dialogHeight()-padding-len(hints))).top
 }
 
-// Reserve space for the selected row and keyboard hints before allocating
-// space for contextual help and the rest of the list.
-func (m *Model) modalList(page *modalPage, options []action, width, room int) modalListLayout {
-	layout := modalListLayout{}
+func modalListHints(page *modalPage, options []action, width int) []string {
 	back, keys := modalTextBack, ""
 	if page.kind == modalCommands {
 		back = "Esc Close" // Empty Commands is the root, not a back action.
 	}
-	description, warning := "", ""
-	if len(options) == 0 {
-		description = "No matching " + page.kind + "."
-	} else {
-		choice := page.selection(options)
-		group := ""
-		for i, option := range options {
-			if page.kind == modalSettings && group != option.category {
-				if group != "" {
-					layout.rows = append(layout.rows, modalListRow{})
-				}
-				group = option.category
-				layout.rows = append(layout.rows, modalListRow{heading: group})
-			}
-			if i == choice {
-				layout.selected = len(layout.rows)
-			}
-			layout.rows = append(layout.rows, modalListRow{option: option})
-		}
-		option := options[choice]
-		description, warning = option.description, option.disabled
+	if len(options) > 0 {
+		option := options[page.selection(options)]
 		keys = "↑↓ Select"
 		switch page.kind {
 		case modalSettings:
@@ -244,8 +353,32 @@ func (m *Model) modalList(page *modalPage, options []action, width, room int) mo
 			}
 		}
 	}
-	layout.hints = modalHints(keys, back, width)
-	available := room - 2 - len(layout.hints) // title and input
+	return modalHints(keys, back, width)
+}
+
+// Reserve the selected row before allocating room for contextual help.
+func (m *Model) modalList(page *modalPage, options []action, width, room int) modalListLayout {
+	layout := modalListLayout{}
+	description, warning := "No matching "+page.kind+".", ""
+	if len(options) > 0 {
+		choice := page.selection(options)
+		group := ""
+		for i, option := range options {
+			if page.kind == modalSettings && group != option.category {
+				if group != "" {
+					layout.rows = append(layout.rows, modalListRow{})
+				}
+				group = option.category
+				layout.rows = append(layout.rows, modalListRow{heading: group})
+			}
+			if i == choice {
+				layout.selected = len(layout.rows)
+			}
+			layout.rows = append(layout.rows, modalListRow{option: option})
+		}
+		description, warning = options[choice].description, options[choice].disabled
+	}
+	available := room - 2 // title and input
 	if room >= 9 {
 		available -= 3 // gaps around title, list and footer
 	}

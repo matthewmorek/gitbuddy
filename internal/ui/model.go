@@ -44,6 +44,7 @@ type mutationMsg struct {
 	fetch   bool
 	err     error
 	success string
+	draft   *commitDraft
 }
 
 // QuitMsg is also used by the OS signal handler. Active mutations settle first.
@@ -162,10 +163,7 @@ func (m *Model) refresh(scope gitrepo.Scope) tea.Cmd {
 		}
 		rows, err := repo.History(ctx, snapshot, 0, limit)
 		return historyMsg{generation: generation, scope: scope, snapshot: snapshot, rows: rows, count: count, err: err}
-	}, func() tea.Msg {
-		status, err := repo.Status(ctx)
-		return statusMsg{generation, status, err}
-	}, m.refreshStashes())
+	}, m.readStatus(ctx, generation, nil), m.refreshStashes())
 }
 
 func (m *Model) selectCommit(sha string) tea.Cmd {
@@ -227,9 +225,19 @@ func (m *Model) schedule() tea.Cmd {
 	return tea.Tick(time.Duration(m.settings.Value.FetchIntervalMinutes)*time.Minute, func(time.Time) tea.Msg { return autoMsg(token) })
 }
 
+func (m *Model) fetchDisabled() string {
+	if busy := m.mutationBusy(); busy != "" {
+		return busy
+	}
+	if len(m.status.Remotes) == 0 {
+		return "No remotes configured"
+	}
+	return ""
+}
+
 func (m *Model) mutate(mode string) tea.Cmd {
 	if mode == "fetch" {
-		if len(m.status.Remotes) == 0 {
+		if m.fetchDisabled() != "" {
 			return nil
 		}
 		repo := m.repo
@@ -458,6 +466,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		return m, tea.Batch(m.schedule(), m.mutate("fetch"))
 	case mutationMsg:
 		m.operation = ""
+		if msg.draft != nil {
+			m.finishCommit(msg)
+		}
 		m.fail(msg.err)
 		if msg.err == nil {
 			m.notify(msg.success, false)
@@ -488,6 +499,13 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		return m, cmd
 	case tea.KeyPressMsg:
 		key := msg.String()
+		if page := m.modals.current(); page != nil && page.commit != nil && !m.closing {
+			if key == "ctrl+c" && !page.commit.pending {
+				m.modals.dismiss()
+				return m, nil
+			}
+			return m, m.commitKey(page.commit, msg)
+		}
 		if key == "ctrl+c" {
 			if m.modals.current() != nil {
 				m.modals.dismiss()
@@ -517,6 +535,20 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			return m, m.changeMode(stashesMode)
 		case "a", "d":
 			m.openStashConfirmation(key)
+		case "f":
+			if blocked := m.fetchDisabled(); blocked != "" {
+				m.notify(blocked, true)
+				return m, nil
+			}
+			return m, m.mutate("fetch")
+		case "c":
+			if m.mode == workingCopyMode {
+				return m, m.openCommit()
+			}
+		case "space":
+			if m.mode == workingCopyMode && m.focus == "history" {
+				return m, m.toggleStage()
+			}
 		case "q":
 			return m, m.quit()
 		case "r":
@@ -579,6 +611,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		return m, nil
 	}
 	if page := m.modals.current(); page != nil {
+		if page.commit != nil {
+			return m, page.commit.updateInput(msg, commitDescriptionHeight(m.dialogHeight()))
+		}
 		return m, page.updateInput(msg)
 	}
 	return m, nil
@@ -649,6 +684,8 @@ func (m *Model) execute(a action) tea.Cmd {
 		return m.changeMode(historyMode)
 	case "working-copy":
 		return m.changeMode(workingCopyMode)
+	case modalCommit:
+		return m.openCommit()
 	case "check-updates":
 		return m.checkUpdates(true)
 	case "install-update":

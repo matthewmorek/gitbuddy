@@ -616,6 +616,23 @@ func (m *Model) baseView(c palette.Colors) string {
 	} else if m.width < 100 && m.focus == "history" {
 		hints = "↑↓ Navigate   Enter Details   1/2/3 View   Ctrl+P Commands"
 	}
+	if m.mode == workingCopyMode {
+		hints = "c Commit   f Fetch   Ctrl+P Commands"
+		if m.focus == "details" {
+			hints = "←→ Pan   Tab List   " + hints
+		} else if target, blocked := m.stageSelection(); blocked == "" && m.mutationBusy() == "" {
+			stage := "Space " + string(target.Direction) + "   "
+			if ansi.StringWidth(stage+hints) > w-2*horizontalPadding {
+				hints = "c Commit   f Fetch   Ctrl+P"
+			}
+			if ansi.StringWidth(stage+hints) > w-2*horizontalPadding {
+				hints = "Ctrl+P Commands"
+			}
+			if ansi.StringWidth(stage+hints) <= w-2*horizontalPadding {
+				hints = stage + hints
+			}
+		}
+	}
 	footer = append(footer, padded(hints, c.Muted, hotkeyBackground))
 	separator := line("", w, c.Text, c.Background, false)
 	return lipgloss.NewStyle().Background(lipgloss.Color(c.Background)).Padding(1, shellHorizontalPadding).Width(m.width).Height(m.height).MaxWidth(m.width).MaxHeight(m.height).Render(header + "\n" + separator + "\n" + panes + "\n" + separator + "\n" + strings.Join(footer, "\n"))
