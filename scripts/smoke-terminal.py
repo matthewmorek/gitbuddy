@@ -338,9 +338,11 @@ def exercise(root, repo, width, mode, executable, isolated):
         send(b"\x1b", 0.2)
         confirm_start = len(output)
         send(b"a")
-        confirm = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", output[confirm_start:])
+        confirm = screen_since(confirm_start)
         assert b"Apply stash?" in confirm and note in confirm
-        assert "▎ Cancel".encode() in confirm, "Apply did not default to Cancel"
+        assert re.search(rb" Cancel {2,}Apply ", confirm), (
+            "Apply confirmation hid an action"
+        )
         send(b"\r")
         assert git(repo, "status", "--porcelain").stdout == b"", "Default Enter applied"
         send(b"a")
@@ -383,7 +385,14 @@ def exercise(root, repo, width, mode, executable, isolated):
         send(b"d")
         delete = screen_since(delete_start)
         assert b"Delete stash?" in delete and note in delete
-        assert "▎ Cancel".encode() in delete, "Delete did not default to Cancel"
+        assert re.search(rb" Cancel {2,}Delete ", delete), (
+            "Delete confirmation hid an action"
+        )
+        send(b"\r")
+        assert git(repo, "rev-parse", "refs/stash").stdout.strip() == saved_stash, (
+            "Default Enter deleted the stash"
+        )
+        send(b"d")
         send(b"\t")
         send(b"\x1b", 0.2)
         assert git(repo, "rev-parse", "refs/stash").stdout.strip() == saved_stash

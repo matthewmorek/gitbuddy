@@ -353,6 +353,12 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		m.ensureVisible()
 		m.detailsTop = min(m.detailsTop, m.maxDetailsTop())
 		m.sizeFileViewport()
+		if page := m.modals.current(); page != nil {
+			switch page.kind {
+			case modalCommands, modalSettings, modalThemes:
+				m.keepModalSelectionVisible(page, m.options())
+			}
+		}
 		return m, nil
 	case tea.BackgroundColorMsg:
 		m.dark = msg.IsDark()
@@ -604,7 +610,7 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			return m, nil
 		}
 		for _, segment := range m.modeSegments() {
-			if msg.Y == 4 && msg.X >= shellHorizontalPadding+horizontalPadding+segment.start && msg.X < shellHorizontalPadding+horizontalPadding+segment.end {
+			if msg.Y == m.layoutShell().historyHeaderY() && msg.X >= shellHorizontalPadding+horizontalPadding+segment.start && msg.X < shellHorizontalPadding+horizontalPadding+segment.end {
 				return m, m.changeMode(segment.mode)
 			}
 		}
@@ -612,7 +618,7 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 	}
 	if page := m.modals.current(); page != nil {
 		if page.commit != nil {
-			return m, page.commit.updateInput(msg, commitDescriptionHeight(m.dialogHeight()))
+			return m, page.commit.updateInput(msg, 1)
 		}
 		return m, page.updateInput(msg)
 	}
@@ -666,6 +672,10 @@ func (m *Model) localReady() tea.Cmd {
 	return tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg { return readyMsg(generation) })
 }
 func (m *Model) warnings() string {
+	return strings.Join(m.warningMessages(), "\n")
+}
+
+func (m *Model) warningMessages() []string {
 	all := []string{m.failure, m.settings.Warning, m.updates.failure, m.snapshot.AncestryWarning}
 	all = append(all, m.status.FetchWarnings...)
 	all = append(all, m.themes.Warnings...)
@@ -675,7 +685,7 @@ func (m *Model) warnings() string {
 			out = append(out, s)
 		}
 	}
-	return strings.Join(out, "\n")
+	return out
 }
 
 func (m *Model) execute(a action) tea.Cmd {

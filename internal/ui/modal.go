@@ -144,7 +144,9 @@ func (m *Model) modalKey(page *modalPage, msg tea.KeyPressMsg) tea.Cmd {
 		case "pgup":
 			delta = -5
 		}
-		last := max(0, len(m.errorLines())-1)
+		c, footer := dialogSurfaces(m.colors())
+		frame := m.layoutDialog(page, nil, c, footer, m.dialogWidth(), m.dialogHeight())
+		last := diagnosticLastTop(m.diagnosticRows(frame.inner, frame.body), frame.body)
 		page.top = max(0, min(last, min(page.top, last)+delta))
 		return nil
 	case modalNumber:

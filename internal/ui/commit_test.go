@@ -2,10 +2,13 @@ package ui
 
 import (
 	"errors"
+	"image/color"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/matthewmorek/gitbuddy/internal/gitrepo"
 )
@@ -134,7 +137,7 @@ func TestCommitUncappedPasteResizeAndRetry(t *testing.T) {
 	}
 	key(tea.KeyTab) // Cancel
 	key(tea.KeyTab) // Commit
-	repo.commitErr = errors.New("Hook rejected the commit")
+	repo.commitErr = errors.New("Hook rejected the commit\nReview the hook output")
 	cmd := key(tea.KeyEnter)
 	if _, read := m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}); read != nil {
 		t.Fatal("pending commit allowed the reviewed index to be refreshed")
@@ -155,12 +158,21 @@ func TestCommitUncappedPasteResizeAndRetry(t *testing.T) {
 	if !strings.Contains(plain(m), "Hook rejected") || d.title.Value() != title || d.focus != commitSubmit {
 		t.Fatal("failure lost the draft, focus or reason")
 	}
+	assertPaddedMessage(t, m.dialogView(m.colors(), m.dialogWidth(), m.dialogHeight()), horizontalPadding,
+		"Hook rejected the commit", "Review the hook output")
 	repo.status.Entries = append(repo.status.Entries, gitrepo.WorkingCopyEntry{Path: "new", IndexStatus: "A"})
+	repo.status.Branch = "retry-branch"
 	repo.commitErr = &gitrepo.CommitStateChanged{State: repo.status.CommitState()}
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
 	settle(gitWriteResult(t, key(tea.KeyEnter)))
-	if !strings.Contains(plain(m), "2 staged files") || len(repo.commits) != 2 {
-		t.Fatal("preflight did not update summary and wait for another submission")
+	dialog := m.dialogView(m.colors(), m.dialogWidth(), m.dialogHeight())
+	view := ansi.Strip(dialog)
+	if !strings.Contains(view, "2 staged files · retry-branch") ||
+		!strings.Contains(view, "The checkout or staged files changed.") || len(repo.commits) != 2 {
+		t.Fatalf("preflight did not show the updated summary and rejection or wait for another submission:\n%s", view)
 	}
+	assertDialogButton(t, dialog, "Cancel", false)
+	assertDialogButtonFill(t, dialog, "Commit", m.colors().Accent, true)
 	repo.commitErr = nil
 	result := gitWriteResult(t, press(m, tea.KeySpace, " "))
 	last := repo.commits[2]
@@ -233,24 +245,110 @@ func TestCommitRefreshAfterExternalStagingRequiresExplicitSubmit(t *testing.T) {
 	}
 }
 
+func assertDialogButton(t *testing.T, view, label string, focused bool) color.Color {
+	t.Helper()
+	label = " " + label + " "
+	rows := uv.NewStyledString(view).Lines(ansi.GraphemeWidth)
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		plain := ansi.Strip(row.String())
+		start := strings.LastIndex(plain, label)
+		if start < 0 {
+			continue
+		}
+		at := ansi.StringWidth(plain[:start])
+		bg := row[at].Style.Bg
+		for i, cell := range row[at : at+len(label)] {
+			if bg == nil || cell.Style.Bg != bg {
+				t.Fatalf("%q has inconsistent fill at cell %d", label, i)
+			}
+			if cell.Content != " " && (cell.Style.Attrs&uv.AttrBold != 0) != focused {
+				t.Fatalf("%q focus must be indicated by bold text (focused: %t)", label, focused)
+			}
+		}
+		return bg
+	}
+	t.Fatalf("missing button %q:\n%s", label, ansi.Strip(view))
+	return nil
+}
+
+func assertDialogButtonFill(t *testing.T, view, label, fill string, focused bool) {
+	t.Helper()
+	got := assertDialogButton(t, view, label, focused)
+	if color.RGBAModel.Convert(got) != color.RGBAModel.Convert(lipgloss.Color(fill)) {
+		t.Fatalf("%q has fill %v, want %s", label, got, fill)
+	}
+}
+
 func TestCommitAndCommandsFooterAtTerminalSizes(t *testing.T) {
 	m, _ := commitSetup(t)
 	for _, mode := range []string{"light", "dark"} {
 		m.settings.Value.ColorMode = mode
-		for _, size := range []tea.WindowSizeMsg{{Width: 60, Height: 18}, {Width: 80, Height: 24}, {Width: 120, Height: 32}} {
+		for _, size := range []tea.WindowSizeMsg{{Width: 60, Height: 12}, {Width: 80, Height: 24}, {Width: 120, Height: 32}} {
 			m.Update(size)
 			searchCommand(m, "commit…")
-			panel := func() string { return ansi.Strip(m.dialogView(m.colors(), m.dialogWidth(), m.dialogHeight())) }
-			if view := panel(); !strings.Contains(view, "▎  Commit…") || !strings.Contains(view, "Enter Select") {
+			panel := func() string { return m.dialogView(m.colors(), m.dialogWidth(), m.dialogHeight()) }
+			if view := ansi.Strip(panel()); !strings.Contains(view, "▎  Commit…") || !strings.Contains(view, "Enter Select") {
 				t.Fatalf("%s %dx%d: palette selection or footer missing:\n%s", mode, size.Width, size.Height, view)
 			}
 			press(m, tea.KeyEnter, "")
-			for _, cue := range []string{"▎ ▏", "▎ Description", "▎ Cancel", "▎ Commit"} {
-				view := panel()
-				for _, want := range []string{cue, "Cancel", "Commit", "Enter a commit title."} {
+			buttonRow := func(view string) string {
+				t.Helper()
+				for _, row := range strings.Split(view, "\n") {
+					if strings.Contains(ansi.Strip(row), " Cancel ") {
+						return row
+					}
+				}
+				t.Fatalf("%s %dx%d: missing action row:\n%s", mode, size.Width, size.Height, ansi.Strip(view))
+				return ""
+			}
+			resting := ansi.Strip(buttonRow(panel()))
+			_, footerBG := dialogSurfaces(m.colors())
+			if strings.ContainsAny(resting, "[▎]") {
+				t.Fatalf("footer still has an outline or focus gutter: %q", resting)
+			}
+			cancelResting := assertDialogButton(t, buttonRow(panel()), "Cancel", false)
+			disabled := assertDialogButton(t, buttonRow(panel()), "Commit", false)
+			if cancelResting == disabled || color.RGBAModel.Convert(cancelResting) == color.RGBAModel.Convert(lipgloss.Color(footerBG)) {
+				t.Fatal("enabled secondary and disabled action need distinct surfaces")
+			}
+			for focus := commitTitle; focus <= commitSubmit; focus++ {
+				rendered := panel()
+				view := ansi.Strip(rendered)
+				for _, want := range []string{" Cancel ", " Commit ", "Enter a commit title."} {
 					if !strings.Contains(view, want) {
 						t.Fatalf("%s %dx%d: missing %q:\n%s", mode, size.Width, size.Height, want, view)
 					}
+				}
+				row := buttonRow(rendered)
+				if ansi.Strip(row) != resting {
+					t.Fatalf("moving focus changed footer geometry: %q, want %q", ansi.Strip(row), resting)
+				}
+				if fill := assertDialogButton(t, row, "Cancel", focus == commitCancel); (fill != cancelResting) != (focus == commitCancel) {
+					t.Fatal("Cancel did not change surface with focus")
+				}
+				assertDialogButton(t, row, "Commit", focus == commitSubmit)
+				fields := 0
+				cells := uv.NewStyledString(rendered).Lines(ansi.GraphemeWidth)
+				for _, fieldRow := range cells {
+					if len(fieldRow) <= horizontalPadding+1 || fieldRow[horizontalPadding].Content != "│" {
+						continue
+					}
+					rail := fieldRow[horizontalPadding]
+					wantFG := m.colors().Muted
+					selected := focus == commitTitle && fields == 0 || focus == commitDescription && fields > 0
+					if selected {
+						wantFG = m.colors().Accent
+					}
+					if fieldRow[horizontalPadding+1].Content != " " || rail.Style.Fg == nil ||
+						color.RGBAModel.Convert(rail.Style.Fg) != color.RGBAModel.Convert(lipgloss.Color(wantFG)) ||
+						strings.Contains(fieldRow.String(), "▏") != (selected && fields <= 1) {
+						t.Fatalf("rail or caret changed incorrectly:\n%s", view)
+					}
+					fields++
+				}
+				if fields < 2 {
+					t.Fatalf("missing fields with a stable rail:\n%s", view)
 				}
 				for _, row := range strings.Split(view, "\n") {
 					if ansi.StringWidth(row) != m.dialogWidth() {
@@ -259,7 +357,80 @@ func TestCommitAndCommandsFooterAtTerminalSizes(t *testing.T) {
 				}
 				press(m, tea.KeyTab, "")
 			}
+			modalType(m, "Update staged file")
+			enabled := assertDialogButton(t, buttonRow(panel()), "Commit", false)
+			if enabled == disabled {
+				t.Fatal("enabling Commit did not change its surface")
+			}
+			m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+			row := buttonRow(panel())
+			assertDialogButtonFill(t, row, "Commit", m.colors().Accent, true)
+			if ansi.Strip(row) != resting {
+				t.Fatalf("enabled Commit lost its focus cue or shifted the footer: %q", ansi.Strip(row))
+			}
 			press(m, tea.KeyEscape, "")
 		}
+	}
+}
+
+func TestCommitDescriptionFitsDraftAndKeepsCaretOnResize(t *testing.T) {
+	m, _ := commitSetup(t)
+	m.openCommit()
+	m.Update(tea.PasteMsg{Content: "Draft title"})
+	press(m, tea.KeyEnter, "")
+	rows := func() []string {
+		return strings.Split(ansi.Strip(m.dialogView(m.colors(), m.dialogWidth(), m.dialogHeight())), "\n")
+	}
+	editor := func(view []string) []string {
+		for i, row := range view {
+			if strings.Contains(row, "Description (optional)") {
+				start, end := i+1, i+1
+				for end < len(view) && strings.HasPrefix(view[end], "  │ ") {
+					end++
+				}
+				return view[start:end]
+			}
+		}
+		t.Fatal("description label not rendered")
+		return nil
+	}
+	initial := rows()
+	if got := len(editor(initial)); got != 5 || len(initial) >= m.dialogHeight() {
+		t.Fatalf("empty description uses %d rows in a %d-line dialog", got, len(initial))
+	}
+	longLine := strings.Repeat("界", 96)
+	m.Update(tea.PasteMsg{Content: longLine})
+	if got := len(editor(rows())); got != 5 {
+		t.Fatalf("panning a long line should not grow the editor, got %d rows", got)
+	}
+	suffix := strings.Repeat("\nrow", 7) + "\nend"
+	m.Update(tea.PasteMsg{Content: suffix})
+	if got := len(editor(rows())); got != 9 {
+		t.Fatalf("nine logical lines should grow the editor to nine rows, got %d", got)
+	}
+
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
+	compact := rows()
+	if view := strings.Join(compact, "\n"); len(compact) > m.dialogHeight() ||
+		!strings.Contains(view, "end▏") || !strings.Contains(view, "Cancel") {
+		t.Fatalf("compact dialog lost its caret or actions:\n%s", view)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl})
+	press(m, tea.KeyEnd, "")
+	press(m, tea.KeyDelete, "") // Join the first two lines.
+	if got := len(editor(rows())); got != 8 {
+		t.Fatalf("forward-deleting a newline should shrink the editor to eight rows, got %d", got)
+	}
+	press(m, tea.KeyEnter, "") // Restore the newline before removing the suffix.
+	if got := len(editor(rows())); got != 9 {
+		t.Fatalf("inserting a newline should grow the editor back to nine rows, got %d", got)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
+	for range len(suffix) {
+		press(m, tea.KeyBackspace, "")
+	}
+	if got := len(editor(rows())); got != 5 || string(m.modals.current().commit.description.text) != longLine {
+		t.Fatalf("deleting extra lines did not restore the five-row viewport and preserve the draft")
 	}
 }

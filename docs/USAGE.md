@@ -95,8 +95,8 @@ retained across local refreshes, including when a selected commit leaves the
 loaded history. Navigate again to select a visible commit. After a fetch finishes,
 its refreshed history selects the first commit and scrolls to the top; navigation
 or a newer refresh requested while that read is pending takes precedence.
-**Tab** moves focus and its pane highlight. Errors and warnings wrap beside a
-continuous red rule; long footer diagnostics remain available in the scrollable
+**Tab** moves focus and its pane highlight. Errors and warnings wrap inside a
+padded message area. To read a saved diagnostic in full, open the scrollable
 **Ctrl+P → Show errors and warnings** dialog. Notifications disappear after five
 seconds; a new notification gets its own lifetime. Expiry does not clear saved
 diagnostics or hide an ongoing operation. Update actions remain in the palette

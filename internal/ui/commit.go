@@ -10,7 +10,6 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/matthewmorek/gitbuddy/internal/gitrepo"
 	"github.com/matthewmorek/gitbuddy/internal/palette"
 )
@@ -103,7 +102,13 @@ func (m *Model) commitKey(d *commitDraft, msg tea.KeyPressMsg) tea.Cmd {
 			}
 		}
 	}
-	return d.updateInput(msg, commitDescriptionHeight(m.dialogHeight()))
+	height := 0
+	if d.focus == commitDescription && (msg.String() == "pgup" || msg.String() == "pgdown") {
+		c, footer := dialogSurfaces(m.colors())
+		frame := m.layoutDialog(m.modals.current(), nil, c, footer, m.dialogWidth(), m.dialogHeight())
+		height = m.layoutCommit(d, frame.inner, frame.body).editorRows
+	}
+	return d.updateInput(msg, max(1, height))
 }
 
 func (d *commitDraft) setFocus(focus commitFocus) tea.Cmd {
@@ -150,8 +155,9 @@ func (m *Model) finishCommit(msg mutationMsg) {
 // Commit has an uncapped rune buffer. The viewport only reads the logical
 // lines around the caret; long lines pan horizontally without altering text.
 type commitDescriptionBuffer struct {
-	text  []rune
-	caret int
+	text     []rune
+	caret    int
+	newlines int
 }
 
 func (b *commitDescriptionBuffer) start(at int) int {
@@ -173,6 +179,17 @@ func (b *commitDescriptionBuffer) insert(text string) {
 	input := []rune(text)
 	b.text = slices.Insert(b.text, b.caret, input...)
 	b.caret += len(input)
+	b.newlines += strings.Count(text, "\n")
+}
+
+func (b *commitDescriptionBuffer) deleteAtCaret() {
+	if b.caret == len(b.text) {
+		return
+	}
+	if b.text[b.caret] == '\n' {
+		b.newlines--
+	}
+	b.text = slices.Delete(b.text, b.caret, b.caret+1)
 }
 
 func (b *commitDescriptionBuffer) moveLines(delta int) {
@@ -222,21 +239,20 @@ func (b *commitDescriptionBuffer) update(msg tea.Msg, height int) {
 		case "backspace":
 			if b.caret > 0 {
 				b.caret--
-				b.text = slices.Delete(b.text, b.caret, b.caret+1)
+				b.deleteAtCaret()
 			}
 		case "delete":
-			if b.caret < len(b.text) {
-				b.text = slices.Delete(b.text, b.caret, b.caret+1)
-			}
+			b.deleteAtCaret()
 		default:
 			b.insert(msg.Text)
 		}
 	}
 }
 
-func commitDescriptionHeight(dialogHeight int) int { return max(1, dialogHeight-11) }
-
 func (b *commitDescriptionBuffer) rows(width, height int, focused bool) []string {
+	if height == 0 {
+		return nil
+	}
 	active := b.start(b.caret)
 	at := active
 	for range height - 1 {
@@ -249,7 +265,7 @@ func (b *commitDescriptionBuffer) rows(width, height int, focused bool) []string
 	for i := range rows {
 		end := b.end(at)
 		if focused && at == active {
-			rows[i] = commitCaret(b.text[at:end], b.caret-at, width)
+			rows[i] = dialogCaret(b.text[at:end], b.caret-at, width)
 		} else {
 			rows[i] = safeLine(string(b.text[at:end]))
 		}
@@ -261,18 +277,76 @@ func (b *commitDescriptionBuffer) rows(width, height int, focused bool) []string
 	return rows
 }
 
-func commitCaret(text []rune, at, width int) string {
-	left := safeLine(string(text[:at]))
-	if cells := ansi.StringWidth(left); cells >= width {
-		left = ansi.TruncateLeft(left, cells-width+1, "")
-		// TruncateLeft can retain a wide grapheme crossing the boundary.
-		left = ansi.Truncate(left, max(0, width-1), "")
-	}
-	right := safeLine(string(text[at:]))
-	return left + "▏" + ansi.Truncate(right, max(0, width-ansi.StringWidth(left)-1), "…")
+// The editor pans long lines horizontally. Only actual newlines add rows,
+// counted during edits so layout doesn't need to read offscreen text.
+func (b *commitDescriptionBuffer) desiredRows(limit int) int {
+	return min(limit, max(5, b.newlines+1))
 }
 
-func (m *Model) commitBody(d *commitDraft, c palette.Colors, width, room int, descriptionHeight int) []string {
+type commitLayout struct {
+	editorRows                int
+	title, titleLabel         bool
+	descriptionLabel, summary bool
+	gaps                      int
+	notices                   []string
+}
+
+func (m *Model) commitMessages(d *commitDraft) []string {
+	var messages []string
+	if d.rejection != "" {
+		messages = append(messages, d.rejection)
+	}
+	if blocked := m.commitDisabled(d); !d.pending && blocked != "" {
+		messages = append(messages, blocked)
+	}
+	return messages
+}
+
+func (m *Model) layoutCommit(d *commitDraft, width, room int) commitLayout {
+	layout := commitLayout{}
+	if room <= 0 {
+		return layout
+	}
+	if room == 1 && d.focus != commitDescription {
+		layout.title = true
+		return layout
+	}
+	if room == 1 {
+		layout.editorRows = 1
+		return layout
+	}
+	layout.title = true
+	messages := m.commitMessages(d)
+	// Reserve both fields and the staged summary before padding notices or
+	// adding labels. With only three rows, keep the reason if there is one.
+	reserved := 2
+	if room >= 3+min(1, len(messages)) {
+		layout.summary = true
+		reserved++
+	}
+	for _, message := range messages {
+		available := room - reserved - len(layout.notices)
+		if available <= 0 {
+			break
+		}
+		budget := min(available, max(3, min(5, available-6)))
+		layout.notices = append(layout.notices, boundedMessage(wrapModalText(message, width), width, budget)...)
+	}
+	spare := room - reserved - len(layout.notices)
+	layout.titleLabel = spare >= 2 || spare == 1 && d.focus != commitDescription
+	layout.descriptionLabel = spare >= 2 || spare == 1 && d.focus == commitDescription
+	editorRoom := 1 + max(0, spare-2)
+	layout.gaps = min(2, max(0, editorRoom-5))
+	layout.editorRows = d.description.desiredRows(editorRoom - layout.gaps)
+	return layout
+}
+
+func (m *Model) commitBody(d *commitDraft, c palette.Colors, width, room int) []string {
+	layout := m.layoutCommit(d, width, room)
+	var rows []string
+	add := func(text string) {
+		rows = append(rows, line(text, width, c.Text, c.Panel, false))
+	}
 	branch := safeLine(d.state.Branch)
 	if branch == "" {
 		branch = "detached HEAD"
@@ -286,41 +360,28 @@ func (m *Model) commitBody(d *commitDraft, c palette.Colors, width, room int, de
 	if d.state.Count == 1 {
 		noun = "file"
 	}
-	bg := c.Panel
-	legend := fmt.Sprintf("%d/%d", utf8.RuneCountInString(d.title.Value()), gitrepo.CommitTitleLimit)
-	title := "  " + safeLine(d.title.Value())
-	if d.focus == commitTitle {
-		title = "▎ " + commitCaret([]rune(d.title.Value()), d.title.Position(), width-2)
+	if layout.summary {
+		add(fmt.Sprintf("%d staged %s · %s", d.state.Count, noun, branch))
+	}
+	if layout.gaps >= 2 {
+		add("")
+	}
+	if layout.titleLabel {
+		legend := fmt.Sprintf("%d/%d", utf8.RuneCountInString(d.title.Value()), gitrepo.CommitTitleLimit)
+		rows = append(rows, columns("Title", legend, width, 8, c.Text, c.Text, c.Panel))
+	}
+	if layout.title {
+		rows = append(rows, renderModalInput(d.title, c, width))
+	}
+	if layout.gaps >= 1 {
+		add("")
+	}
+	if layout.descriptionLabel {
+		add("Description (optional)")
 	}
 	focused := d.focus == commitDescription
-	descLabel := "Description (optional)"
-	if focused {
-		descLabel = "▎ " + descLabel
+	for _, row := range d.description.rows(dialogFieldWidth(width), layout.editorRows, focused) {
+		rows = append(rows, dialogFieldRow(row, c.Text, c, width, focused))
 	}
-	rows := []string{
-		line(fmt.Sprintf("%d staged %s · %s", d.state.Count, noun, branch), width, c.Text, bg, false),
-		columns("Title", legend, width, 8, c.Text, c.Text, bg),
-		line(title, width, c.Text, bg, false),
-		line(descLabel, width, c.Text, bg, false),
-	}
-	// Reserve an input row even on short terminals; keep the focused
-	// description ahead of non-interactive summary and labels if necessary.
-	if room < len(rows)+1 {
-		if focused {
-			rows = rows[max(0, len(rows)-room+1):]
-		} else {
-			rows = rows[min(1, len(rows)):min(3, len(rows))]
-		}
-	}
-	for _, row := range d.description.rows(width, max(1, min(descriptionHeight, room-len(rows))), focused) {
-		rows = append(rows, line(row, width, c.Text, bg, false))
-	}
-	reason := d.rejection
-	if blocked := m.commitDisabled(d); blocked != "" {
-		if reason != "" {
-			reason += "\n"
-		}
-		reason += blocked
-	}
-	return append(rows, modalNotices(fitModalText(reason, width-2, room-len(rows)), c, width)...)
+	return append(rows, renderMessage(layout.notices, width, errorColor(c), c.Panel)...)
 }

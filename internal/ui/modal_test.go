@@ -201,6 +201,12 @@ func TestSettingsNumericEditorRestoresSearchSelectionAndFocus(t *testing.T) {
 		!strings.Contains(plain(m), "outside the allowed range") || m.failure != "" {
 		t.Fatal("out-of-range edit was not rejected inline without changing settings")
 	}
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
+	panel := m.dialogView(m.colors(), m.dialogWidth(), m.dialogHeight())
+	assertPaddedMessage(t, panel, horizontalPadding, m.modals.current().validation)
+	if !strings.Contains(ansi.Strip(panel), "Enter Save") || !strings.Contains(ansi.Strip(panel), "1441▏") {
+		t.Fatal("compact inline validation hid the field or Save")
+	}
 	eraseModalText(m)
 	press(m, tea.KeyBackspace, "")
 	if m.modalKind() != modalSettings || m.modalInput() != "fetch" || m.settings.Value != before || m.timer != timer {
@@ -430,6 +436,11 @@ func TestCompactModalKeepsSelectedValueAndHelpVisible(t *testing.T) {
 			strings.Index(flat, reason) > strings.Index(flat, "Pull without creating") ||
 			strings.Contains(view, "Enter Select") || !strings.Contains(view, "Esc Close") {
 			t.Fatal("disabled action lost its reason, description or valid shortcuts")
+		}
+		if size.Width == 60 {
+			assertPaddedMessage(t, view, horizontalPadding, "Working tree must be clean, including untracked", "files")
+		} else {
+			assertPaddedMessage(t, view, horizontalPadding, reason)
 		}
 		for _, row := range strings.Split(plain(m), "\n") {
 			if ansi.StringWidth(row) > size.Width {

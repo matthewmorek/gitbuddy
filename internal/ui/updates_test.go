@@ -442,9 +442,15 @@ func TestUpdateNoticesExpireButOngoingOperationsAndCommandsRemain(t *testing.T) 
 	if !strings.Contains(plain(m), "Installing Gitbuddy") {
 		t.Fatal("compact notification hint hid an ongoing installation")
 	}
+	m.notify("Commit SHA copied", false)
 	m.Update(noticeExpiredMsg(old))
+	view := plain(m)
+	if !strings.Contains(view, "Installing Gitbuddy") || !strings.Contains(view, "Commit SHA copied") {
+		t.Fatalf("compact footer must show both progress and the transient notice:\n%s", view)
+	}
+	m.Update(noticeExpiredMsg(m.noticeID))
 	if !strings.Contains(plain(m), "Installing Gitbuddy") {
-		t.Fatal("old notification expiry hid an ongoing installation")
+		t.Fatal("transient notification expiry hid an ongoing installation")
 	}
 	m.Update(updateResult(t, cmd))
 	newer := m.noticeID
